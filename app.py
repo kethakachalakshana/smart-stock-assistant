@@ -1,11 +1,13 @@
 import io
 import math
+import os
 import re
 from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.assistant import ask_inventory_assistant
 from src.cleaner import clean_sales_data, load_sales_file
 from src.forecaster import forecast_all_products
 from src.recommender import generate_recommendations
@@ -321,6 +323,16 @@ section[data-testid="stSidebar"] {
 .audit-row:last-child { border-bottom: none; }
 .audit-k { color: #57534E; font-weight: 500; }
 .audit-v { color: #1C1917; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* Assistant Quick Prompt Hint */
+.quick-lbl {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: #78716C;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin: 0.6rem 0 0.45rem 0;
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -332,6 +344,7 @@ TEXT = {
         "nav_workbench": "Order Workbench",
         "nav_analytics": "Analytics & Charts",
         "nav_audit": "Data Quality",
+        "nav_assistant": "Ask Assistant",
         "settings_btn": "Upload & Settings",
         "export_btn": "Export PO (.xlsx)",
         "upload_label": "Upload sales file (.xlsx, .csv)",
@@ -363,12 +376,24 @@ TEXT = {
         "no_data_info": "Click 'Upload & Settings' in the top right to upload a sales file or enable the sample dataset.",
         "audit_title": "Data Cleaning Summary",
         "audit_sub": "Automatic checks performed before forecasting",
+        "chat_title": "Shop Inventory Assistant",
+        "chat_sub": "Ask questions about your stock, budgets, or supplier orders in English, Sinhala, or Singlish.",
+        "chat_clear": "Clear Chat",
+        "chat_quick_lbl": "Quick Questions",
+        "chat_placeholder": "Ask in English, Sinhala, or Singlish (e.g., '5 laks walin mulinma ganna oni monawada?')",
+        "chat_welcome": "Hello! I have reviewed your latest shop stock and demand forecasts. Click a quick question above or type anything in English, Sinhala, or Singlish.",
+        "quick_prompts": [
+            ("Prioritize orders on a budget", "If I only have LKR 500,000 right now, which urgent items should I order first and how many units of each?"),
+            ("How to clear overstock?", "Which items are overstocked and tying up cash? Suggest practical ways or discounts to move them faster."),
+            ("Draft supplier WhatsApp PO", "Write a clean, ready-to-send WhatsApp message to my supplier listing all urgent items I need to order."),
+        ],
     },
     "සිංහල": {
         "brand_topic": "විකුණුම් සහ තොග සැලසුම්කරු",
         "nav_workbench": "ඇණවුම් පුවරුව",
         "nav_analytics": "විශ්ලේෂණ ප්‍රස්තාර",
         "nav_audit": "දත්ත පරීක්ෂාව",
+        "nav_assistant": "AI සහායක",
         "settings_btn": "File Upload සහ සැකසුම්",
         "export_btn": "ඇණවුම බාගන්න (.xlsx)",
         "upload_label": "විකුණුම් file එක (.xlsx, .csv)",
@@ -400,8 +425,28 @@ TEXT = {
         "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර file එකක් දාන්න.",
         "audit_title": "දත්ත පිරිසිදු කිරීමේ වාර්තාව",
         "audit_sub": "අනාවැකි සකස් කිරීමට පෙර ස්වයංක්‍රීයව නිවැරදි කළ දෝෂ",
+        "chat_title": "කඩේ තොග සහායක (AI Assistant)",
+        "chat_sub": "ඔබේ තොග, වියදම්, සහ ඇණවුම් ගැන සිංහලෙන්, Singlish වලින්, හෝ English වලින් ඕනෑම ප්‍රශ්නයක් අහන්න.",
+        "chat_clear": "Chat මකන්න",
+        "chat_quick_lbl": "ඉක්මන් ප්‍රශ්න (Click කර අහන්න)",
+        "chat_placeholder": "සිංහලෙන්, Singlish වලින්, හෝ English වලින් ප්‍රශ්නය ලියන්න...",
+        "chat_welcome": "ආයුබෝවන්! මම ඔබේ කඩේ දැනට ඇති තොග සහ ඉදිරි අනාවැකි දත්ත පරීක්ෂා කළා. ඉහළ තියෙන ඉක්මන් ප්‍රශ්නයක් click කරන්න, නැත්නම් ඔබට දැනගන්න ඕන දෙයක් පහළින් අහන්න.",
+        "quick_prompts": [
+            ("රු. 500,000කින් මුලින්ම ගත යුතු බඩු", "මගේ අතේ දැනට තියෙන්නේ රුපියල් 500,000යි. ඒ මුදලට මුලින්ම අනිවාර්යයෙන්ම ඇණවුම් කළ යුතු හදිසි භාණ්ඩ සහ ඒකක ගණන කියන්න."),
+            ("අතිරික්ත තොග විකුණන්නේ කොහොමද?", "දැනට විකිණෙන්නේ නැතුව සල්ලි හිරවෙලා තියෙන අතිරික්ත භාණ්ඩ මොනවද? ඒවා ඉක්මනින් විකුණගන්න කරන්න පුළුවන් දේවල් කියන්න."),
+            ("Supplier ට WhatsApp ඇණවුමක්", "මගේ හදිසි ඇණවුම් ලැයිස්තුව සැපයුම්කරුට (Supplier) කෙලින්ම WhatsApp කරන්න පුළුවන් විදිහට පිළිවෙළකට සිංහලෙන් message එකක් ලියලා දෙන්න."),
+        ],
     },
 }
+
+
+def _get_gemini_api_key() -> str:
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return str(st.secrets["GEMINI_API_KEY"])
+    except Exception:
+        pass
+    return os.getenv("GEMINI_API_KEY", "")
 
 
 def _strip_leading_emoji(text: str) -> str:
@@ -587,6 +632,10 @@ if "lang" not in st.session_state:
     st.session_state.lang = "English"
 if "active_view" not in st.session_state:
     st.session_state.active_view = "workbench"
+if "chat_messages" not in st.session_state:
+    st.session_state.chat_messages = []
+if "pending_prompt" not in st.session_state:
+    st.session_state.pending_prompt = None
 
 demo_path = Path(__file__).resolve().parent / "data" / "lanka_shop_messy_sales.xlsx"
 
@@ -645,8 +694,8 @@ with top_brand:
 
 st.markdown('<div class="top-divider"></div>', unsafe_allow_html=True)
 
-# --- ROW 2: CLEAR, RELIABLE NAVIGATION BUTTONS (Zero CSS Hacks) ---
-n1, n2, n3, n_fill = st.columns([1.15, 1.15, 1.0, 2.7])
+# --- ROW 2: CLEAR NAVIGATION BUTTONS (4 Views) ---
+n1, n2, n3, n4, n_fill = st.columns([1.15, 1.15, 1.0, 1.1, 1.6])
 with n1:
     if st.button(
         t["nav_workbench"],
@@ -670,6 +719,14 @@ with n3:
         use_container_width=True,
     ):
         st.session_state.active_view = "audit"
+        st.rerun()
+with n4:
+    if st.button(
+        t["nav_assistant"],
+        type="primary" if st.session_state.active_view == "assistant" else "secondary",
+        use_container_width=True,
+    ):
+        st.session_state.active_view = "assistant"
         st.rerun()
 
 if raw_df is None:
@@ -907,7 +964,7 @@ elif st.session_state.active_view == "analytics":
 # ==============================================================================
 # VIEW 3: DATA AUDIT LOG
 # ==============================================================================
-else:
+elif st.session_state.active_view == "audit":
     a_left, a_right = st.columns([1, 1.6], gap="medium")
     with a_left:
         with st.container(border=True):
@@ -930,3 +987,72 @@ else:
         with st.container(border=True):
             st.markdown('<div class="pane-title" style="margin-bottom:0.65rem;">Raw Data Sample (First 20 Rows)</div>', unsafe_allow_html=True)
             st.dataframe(raw_df.head(20), use_container_width=True, height=340)
+
+# ==============================================================================
+# VIEW 4: MULTILINGUAL SHOP AI ASSISTANT (Sinhala / Singlish / English)
+# ==============================================================================
+else:
+    api_key = _get_gemini_api_key()
+
+    with st.container(border=True):
+        ch_head, ch_btn = st.columns([4.5, 1.0], vertical_alignment="center")
+        with ch_head:
+            st.markdown(
+                f'<div class="pane-title">{t["chat_title"]}</div>'
+                f'<div class="pane-sub">{t["chat_sub"]}</div>',
+                unsafe_allow_html=True,
+            )
+        with ch_btn:
+            if st.button(t["chat_clear"], use_container_width=True):
+                st.session_state.chat_messages = []
+                st.session_state.pending_prompt = None
+                st.rerun()
+
+        # 3 Quick Prompt Buttons
+        st.markdown(f'<div class="quick-lbl">{t["chat_quick_lbl"]}</div>', unsafe_allow_html=True)
+        q_cols = st.columns(3, gap="small")
+        for idx, (btn_label, full_prompt) in enumerate(t["quick_prompts"]):
+            with q_cols[idx]:
+                if st.button(btn_label, key=f"qp_{idx}", use_container_width=True):
+                    st.session_state.pending_prompt = full_prompt
+                    st.rerun()
+
+        st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
+
+        # Chat History Area
+        chat_box = st.container(height=420, border=False)
+        with chat_box:
+            if not st.session_state.chat_messages:
+                with st.chat_message("assistant"):
+                    st.markdown(t["chat_welcome"])
+            else:
+                for msg in st.session_state.chat_messages:
+                    with st.chat_message(msg["role"]):
+                        st.markdown(msg["content"])
+
+        # Handle either typed input or clicked quick prompt
+        typed_prompt = st.chat_input(t["chat_placeholder"])
+        active_prompt = typed_prompt or st.session_state.pending_prompt
+
+        if active_prompt:
+            st.session_state.pending_prompt = None
+            with chat_box:
+                with st.chat_message("user"):
+                    st.markdown(active_prompt)
+                with st.chat_message("assistant"):
+                    with st.spinner("විශ්ලේෂණය කරමින්..." if lang_choice == "සිංහල" else "Analyzing shop data..."):
+                        reply = ask_inventory_assistant(
+                            api_key=api_key,
+                            chat_history=st.session_state.chat_messages,
+                            user_message=active_prompt,
+                            rec_df=rec_df,
+                            audit_report=audit_report,
+                            forecast_days=forecast_days,
+                            safety_stock_pct=safety_stock_pct,
+                            has_stock=has_stock,
+                        )
+                    st.markdown(reply)
+
+            st.session_state.chat_messages.append({"role": "user", "content": active_prompt})
+            st.session_state.chat_messages.append({"role": "assistant", "content": reply})
+            st.rerun()
