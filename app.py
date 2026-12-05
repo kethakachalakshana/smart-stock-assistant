@@ -394,6 +394,12 @@ button[kind="secondary"]:hover {
     letter-spacing: 0.04em;
     margin: 0.6rem 0 0.45rem 0;
 }
+
+/* Enable normal two-finger pinch-to-zoom on mobile even over charts */
+.js-plotly-plot, .plotly, .main-svg, .nsewdrag {
+    touch-action: pan-x pan-y pinch-zoom !important;
+}
+
 </style>
 """,
     unsafe_allow_html=True,
@@ -591,7 +597,7 @@ def build_forecast_chart(product_name: str, fc_result: dict, lang: str, demand_s
         return fig
 
     last_actual_date = chart_df.loc[chart_df["actual"].notna(), "ds"].max()
-    display_start = last_actual_date - pd.Timedelta(days=110)
+    display_start = last_actual_date - pd.Timedelta(days=45)
     plot_df = chart_df[chart_df["ds"] >= display_start].copy()
 
     past_part = plot_df[plot_df["ds"] <= last_actual_date]
