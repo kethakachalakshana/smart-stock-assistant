@@ -620,16 +620,21 @@ def build_forecast_chart(product_name: str, fc_result: dict, lang: str, demand_s
     ))
     fig.add_vline(x=last_actual_date, line_width=1, line_dash="dot", line_color="#6B7280")
 
-    fig.update_layout(
+fig.update_layout(
         hovermode="x unified",
+        dragmode=False,
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(color="#9CA3AF", size=11), height=300,
-        margin=dict(l=8, r=8, t=28, b=16),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#D1D5DB")),
-        yaxis=dict(title="Units/day" if lang == "English" else "ඒකක", gridcolor="rgba(55,65,81,0.45)", zerolinecolor="#374151"),
-        xaxis=dict(gridcolor="rgba(55,65,81,0.25)"),
+        margin=dict(l=8, r=8, t=34, b=16),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(color="#D1D5DB")),
+        yaxis=dict(
+            title="Units/day" if lang == "English" else "ඒකක",
+            gridcolor="rgba(55,65,81,0.45)",
+            zerolinecolor="#374151",
+            fixedrange=True,
+        ),
+        xaxis=dict(gridcolor="rgba(55,65,81,0.25)", fixedrange=True),
     )
-    return fig
 
 
 def build_stock_vs_demand_chart(rec_df: pd.DataFrame, forecast_days: int, lang: str, has_stock: bool) -> go.Figure:
@@ -992,7 +997,11 @@ if st.session_state.active_view == "workbench":
                 unsafe_allow_html=True,
             )
 
-            st.plotly_chart(build_forecast_chart(selected_prod, fc_res, lang_choice, demand_shift_pct=demand_shift), use_container_width=True)
+            st.plotly_chart(
+    build_forecast_chart(selected_prod, fc_res, lang_choice, demand_shift_pct=demand_shift),
+    use_container_width=True,
+    config={"displayModeBar": False},
+)
 
 # ==============================================================================
 # VIEW 2: ANALYTICS & BUDGET BREAKDOWN
@@ -1001,10 +1010,10 @@ elif st.session_state.active_view == "analytics":
     c1, c2 = st.columns([1.35, 1], gap="medium")
     with c1:
         with st.container(border=True):
-            st.plotly_chart(build_stock_vs_demand_chart(rec_df, forecast_days, lang_choice, has_stock), use_container_width=True)
+            st.plotly_chart(build_stock_vs_demand_chart(rec_df, forecast_days, lang_choice, has_stock), use_container_width=True, config={"displayModeBar": False})
     with c2:
         with st.container(border=True):
-            st.plotly_chart(build_budget_donut_chart(rec_df, lang_choice), use_container_width=True)
+           st.plotly_chart(build_budget_donut_chart(rec_df, lang_choice), use_container_width=True, config={"displayModeBar": False})
 
     with st.container(border=True):
         st.markdown('<div class="pane-title" style="margin-bottom:0.6rem;">Full Cost & Coverage Breakdown</div>', unsafe_allow_html=True)
