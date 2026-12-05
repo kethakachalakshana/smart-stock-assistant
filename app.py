@@ -1,3 +1,4 @@
+import importlib
 import io
 import math
 import os
@@ -6,7 +7,10 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
+import src.assistant
+importlib.reload(src.assistant)
 from src.assistant import ask_inventory_assistant
 from src.cleaner import clean_sales_data, load_sales_file
 from src.forecaster import forecast_all_products
@@ -21,38 +25,41 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# --- Minimal Inline SVG Brand Logo & Metric Icons ---
+# --- Minimal Inline SVG Brand Logo & Neon Metric Icons ---
 LOGO_SVG = (
-    '<svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">'
-    '<rect width="38" height="38" rx="9" fill="#115E59"/>'
-    '<rect x="9" y="10" width="20" height="4.2" rx="1.5" fill="#FFFFFF"/>'
-    '<rect x="9" y="16.9" width="14" height="4.2" rx="1.5" fill="#CCFBF1"/>'
-    '<rect x="9" y="23.8" width="20" height="4.2" rx="1.5" fill="#99F6E4"/>'
+    '<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">'
+    '<defs><linearGradient id="neonGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">'
+    '<stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#06B6D4"/>'
+    '</linearGradient></defs>'
+    '<rect width="40" height="40" rx="10" fill="#0F172A" stroke="url(#neonGrad)" stroke-width="1.8"/>'
+    '<rect x="9.5" y="10.5" width="21" height="4.2" rx="1.5" fill="#FFFFFF"/>'
+    '<rect x="9.5" y="17.9" width="14.5" height="4.2" rx="1.5" fill="#34D399"/>'
+    '<rect x="9.5" y="25.3" width="21" height="4.2" rx="1.5" fill="#22D3EE"/>'
     '</svg>'
 )
 
 ICON_ALERT = (
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#B91C1C" stroke-width="2" '
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FB7185" stroke-width="2" '
     'stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/>'
     '<line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
 )
 ICON_BOX = (
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#115E59" stroke-width="2" '
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2" '
     'stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>'
     '<polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>'
 )
 ICON_WALLET = (
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#44403C" stroke-width="2" '
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#22D3EE" stroke-width="2" '
     'stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/>'
     '<line x1="2" y1="10" x2="22" y2="10"/></svg>'
 )
 ICON_TREND_DOWN = (
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#B45309" stroke-width="2" '
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FBBF24" stroke-width="2" '
     'stroke-linecap="round" stroke-linejoin="round"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/>'
     '<polyline points="17 18 23 18 23 12"/></svg>'
 )
 
-# --- Custom CSS: Clean Warm-Stone Commercial Workbench ---
+# --- Custom CSS: Obsidian Dark + Emerald/Cyan Neon SaaS Workbench ---
 st.markdown(
     """
 <style>
@@ -60,7 +67,13 @@ st.markdown(
 
 html, body, [class*="css"] {
     font-family: 'Plus Jakarta Sans', 'Noto Sans Sinhala', -apple-system, BlinkMacSystemFont, sans-serif !important;
-    color: #1C1917;
+    color: #F3F4F6;
+}
+
+.stApp {
+    background: radial-gradient(circle at 12% 0%, rgba(16, 185, 129, 0.09) 0%, rgba(9, 13, 22, 1) 42%),
+                radial-gradient(circle at 88% 8%, rgba(6, 182, 212, 0.07) 0%, rgba(9, 13, 22, 1) 45%),
+                #090D16 !important;
 }
 
 [data-testid="stDecoration"],
@@ -70,91 +83,96 @@ section[data-testid="stSidebar"] {
 }
 
 .block-container {
-    padding-top: 2.8rem !important;
+    padding-top: 2.6rem !important;
     padding-bottom: 2.5rem !important;
     max-width: 1400px;
 }
 
-/* Brand Lockup */
+/* Brand Lockup with Subtle Neon Aura */
 .brand-lockup {
     display: flex;
     align-items: center;
-    gap: 0.78rem;
+    gap: 0.85rem;
 }
 .brand-logo {
     flex-shrink: 0;
     display: flex;
     align-items: center;
-    filter: drop-shadow(0 2px 4px rgba(17, 94, 89, 0.16));
+    filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.35));
 }
 .brand-text-wrap {
     display: flex;
     flex-direction: column;
-    gap: 0.1rem;
+    gap: 0.12rem;
 }
 .brand-title-line {
     display: flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.6rem;
     flex-wrap: wrap;
 }
 .brand-name {
-    font-size: 1.32rem;
+    font-size: 1.38rem;
     font-weight: 700;
-    color: #1C1917;
+    background: linear-gradient(90deg, #FFFFFF 0%, #A7F3D0 65%, #67E8F9 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
     letter-spacing: -0.03em;
-    line-height: 1.1;
+    line-height: 1.15;
 }
 .source-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.32rem;
+    gap: 0.36rem;
     font-size: 0.72rem;
     font-weight: 600;
-    color: #115E59;
-    background: #F0FDFA;
-    border: 1px solid #CCFBF1;
-    padding: 0.14rem 0.55rem;
+    color: #34D399;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    padding: 0.16rem 0.6rem;
     border-radius: 999px;
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.15);
 }
 .source-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #14B8A6;
+    background: #10B981;
+    box-shadow: 0 0 8px #10B981;
     display: inline-block;
 }
 .brand-subtitle {
     font-size: 0.8rem;
-    color: #78716C;
+    color: #9CA3AF;
     font-weight: 500;
     line-height: 1.25;
 }
 
 .top-divider {
     height: 1px;
-    background: #E5E0D8;
-    margin: 0.65rem 0 0.9rem 0;
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.35), rgba(31, 41, 55, 0.8) 50%, rgba(6, 182, 212, 0.25));
+    margin: 0.7rem 0 0.95rem 0;
 }
 
-/* Horizontal Ledger Strip */
+/* Glowing Horizontal Ledger Strip */
 .ledger-bar {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    background: #FFFFFF;
-    border: 1px solid #DDD9D2;
-    border-radius: 12px;
-    margin: 0.85rem 0 1.15rem 0;
+    background: rgba(17, 24, 39, 0.82);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(55, 65, 81, 0.85);
+    border-radius: 14px;
+    margin: 0.9rem 0 1.2rem 0;
     overflow: hidden;
-    box-shadow: 0 1px 3px rgba(28, 25, 23, 0.03);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .ledger-cell {
-    padding: 0.95rem 1.25rem;
-    border-right: 1px solid #EFECE6;
-    transition: background-color 0.15s ease;
+    padding: 1rem 1.25rem;
+    border-right: 1px solid rgba(55, 65, 81, 0.65);
+    transition: all 0.2s ease;
 }
 .ledger-cell:hover {
-    background-color: #FCFBF9;
+    background: rgba(31, 41, 55, 0.65);
 }
 .ledger-cell:last-child {
     border-right: none;
@@ -163,14 +181,14 @@ section[data-testid="stSidebar"] {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 0.35rem;
+    margin-bottom: 0.38rem;
 }
 .ledger-label {
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     font-weight: 700;
-    color: #78716C;
+    color: #9CA3AF;
     text-transform: uppercase;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.04em;
 }
 .ledger-main {
     display: flex;
@@ -179,86 +197,101 @@ section[data-testid="stSidebar"] {
     flex-wrap: wrap;
 }
 .ledger-val {
-    font-size: 1.5rem;
+    font-size: 1.55rem;
     font-weight: 700;
-    color: #1C1917;
+    color: #F9FAFB;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.025em;
 }
 .ledger-hint {
     font-size: 0.76rem;
-    color: #78716C;
+    color: #9CA3AF;
 }
 .badge-red {
     font-size: 0.72rem;
     font-weight: 600;
-    color: #B91C1C;
-    background: #FEF2F2;
-    padding: 0.12rem 0.48rem;
-    border-radius: 5px;
+    color: #FDA4AF;
+    background: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    padding: 0.12rem 0.5rem;
+    border-radius: 6px;
+    box-shadow: 0 0 10px rgba(244, 63, 94, 0.15);
 }
 .badge-amber {
     font-size: 0.72rem;
     font-weight: 600;
-    color: #B45309;
-    background: #FFFBEB;
-    padding: 0.12rem 0.48rem;
-    border-radius: 5px;
+    color: #FCD34D;
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    padding: 0.12rem 0.5rem;
+    border-radius: 6px;
 }
 .badge-teal {
     font-size: 0.72rem;
     font-weight: 600;
-    color: #115E59;
-    background: #F0FDFA;
-    padding: 0.12rem 0.48rem;
-    border-radius: 5px;
+    color: #34D399;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    padding: 0.12rem 0.5rem;
+    border-radius: 6px;
+    box-shadow: 0 0 10px rgba(16, 185, 129, 0.15);
 }
 
 @media (max-width: 860px) {
     .ledger-bar { grid-template-columns: repeat(2, 1fr); }
-    .ledger-cell { border-bottom: 1px solid #EFECE6; }
+    .ledger-cell { border-bottom: 1px solid rgba(55, 65, 81, 0.65); }
 }
 
 /* Panel Headers */
 .pane-title {
-    font-size: 0.98rem;
+    font-size: 1rem;
     font-weight: 700;
-    color: #1C1917;
+    color: #F9FAFB;
     letter-spacing: -0.01em;
 }
 .pane-sub {
     font-size: 0.78rem;
-    color: #78716C;
-    margin-top: 0.1rem;
+    color: #9CA3AF;
+    margin-top: 0.12rem;
 }
 
-/* Inspector Summary Box */
+/* Inspector Summary Box with Neon Accent Border */
 .inspector-banner {
-    background: #F8F7F4;
-    border: 1px solid #E7E5E4;
-    border-left: 3.5px solid #115E59;
-    border-radius: 9px;
-    padding: 0.9rem 1.05rem;
-    margin-bottom: 0.9rem;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-left: 3.5px solid #10B981;
+    border-radius: 10px;
+    padding: 0.95rem 1.1rem;
+    margin-bottom: 0.95rem;
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.08);
 }
-.inspector-banner-urgent { border-left-color: #DC2626; background: #FEF2F2; border-color: #FECACA; }
-.inspector-banner-warn { border-left-color: #D97706; background: #FFFBEB; border-color: #FDE68A; }
+.inspector-banner-urgent {
+    border-left-color: #F43F5E;
+    background: rgba(136, 19, 55, 0.18);
+    border-color: rgba(244, 63, 94, 0.35);
+    box-shadow: 0 0 18px rgba(244, 63, 94, 0.12);
+}
+.inspector-banner-warn {
+    border-left-color: #F59E0B;
+    background: rgba(120, 53, 15, 0.2);
+    border-color: rgba(245, 158, 11, 0.35);
+}
 
 .insp-prod {
-    font-size: 1.06rem;
+    font-size: 1.08rem;
     font-weight: 700;
-    color: #1C1917;
+    color: #FFFFFF;
     margin-bottom: 0.22rem;
 }
 .insp-action {
     font-size: 0.86rem;
     font-weight: 600;
-    color: #292524;
+    color: #E5E7EB;
     margin-bottom: 0.25rem;
 }
 .insp-reason {
     font-size: 0.81rem;
-    color: #57534E;
+    color: #9CA3AF;
     line-height: 1.5;
 }
 
@@ -266,69 +299,97 @@ section[data-testid="stSidebar"] {
 .mini-stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 0.6rem;
+    gap: 0.65rem;
     margin-bottom: 0.85rem;
 }
 .mini-box {
-    background: #FAF9F6;
-    border: 1px solid #E7E5E4;
-    border-radius: 8px;
-    padding: 0.65rem 0.8rem;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(55, 65, 81, 0.8);
+    border-radius: 9px;
+    padding: 0.68rem 0.85rem;
+    transition: border-color 0.2s ease;
+}
+.mini-box:hover {
+    border-color: rgba(34, 211, 238, 0.45);
 }
 .mini-lbl {
     font-size: 0.7rem;
     font-weight: 700;
-    color: #78716C;
+    color: #9CA3AF;
     text-transform: uppercase;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.03em;
 }
 .mini-val {
-    font-size: 1.18rem;
+    font-size: 1.2rem;
     font-weight: 700;
-    color: #1C1917;
+    color: #F9FAFB;
     font-variant-numeric: tabular-nums;
-    margin: 0.1rem 0;
+    margin: 0.12rem 0;
 }
 .mini-delta {
-    font-size: 0.72rem;
-    color: #115E59;
+    font-size: 0.73rem;
+    color: #22D3EE;
     font-weight: 600;
 }
 
-/* Elevated White Card Containers */
+/* Elevated Dark Glass Card Containers */
 [data-testid="stVerticalBlockBorderWrapper"] {
-    background-color: #FFFFFF;
-    border-color: #DDD9D2 !important;
-    border-radius: 12px !important;
-    box-shadow: 0 1px 3px rgba(28, 25, 23, 0.03);
+    background: rgba(17, 24, 39, 0.78) !important;
+    backdrop-filter: blur(10px);
+    border-color: rgba(55, 65, 81, 0.85) !important;
+    border-radius: 14px !important;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-/* Clean Button & Popover Styling */
+/* Neon Glow Primary & Secondary Buttons */
 .stDownloadButton button,
 .stButton button,
 [data-testid="stPopover"] button {
-    border-radius: 8px !important;
+    border-radius: 9px !important;
     font-weight: 600 !important;
     font-size: 0.84rem !important;
+    transition: all 0.18s ease !important;
+}
+
+button[kind="primary"] {
+    background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
+    color: #04130E !important;
+    border: 1px solid #34D399 !important;
+    box-shadow: 0 0 16px rgba(16, 185, 129, 0.35) !important;
+}
+button[kind="primary"]:hover {
+    box-shadow: 0 0 22px rgba(16, 185, 129, 0.55) !important;
+    transform: translateY(-1px);
+}
+
+button[kind="secondary"] {
+    background: rgba(17, 24, 39, 0.85) !important;
+    color: #D1D5DB !important;
+    border: 1px solid rgba(55, 65, 81, 0.9) !important;
+}
+button[kind="secondary"]:hover {
+    border-color: rgba(52, 211, 153, 0.55) !important;
+    color: #FFFFFF !important;
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.18) !important;
 }
 
 /* Audit list rows */
 .audit-row {
     display: flex;
     justify-content: space-between;
-    padding: 0.68rem 0.2rem;
-    border-bottom: 1px solid #EFECE6;
+    padding: 0.7rem 0.2rem;
+    border-bottom: 1px solid rgba(55, 65, 81, 0.65);
     font-size: 0.88rem;
 }
 .audit-row:last-child { border-bottom: none; }
-.audit-k { color: #57534E; font-weight: 500; }
-.audit-v { color: #1C1917; font-weight: 700; font-variant-numeric: tabular-nums; }
+.audit-k { color: #9CA3AF; font-weight: 500; }
+.audit-v { color: #34D399; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* Assistant Quick Prompt Hint */
 .quick-lbl {
     font-size: 0.74rem;
     font-weight: 700;
-    color: #78716C;
+    color: #22D3EE;
     text-transform: uppercase;
     letter-spacing: 0.04em;
     margin: 0.6rem 0 0.45rem 0;
@@ -517,11 +578,11 @@ def build_forecast_chart(product_name: str, fc_result: dict, lang: str, demand_s
         fig.add_trace(go.Bar(
             x=chart_df["ds"], y=chart_df["actual"],
             name="Actual Sales" if lang == "English" else "සැබෑ විකුණුම්",
-            marker_color="#115E59",
+            marker_color="#10B981",
         ))
         fig.update_layout(
-            paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-            font=dict(color="#57534E", size=11), height=300,
+            paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#9CA3AF", size=11), height=300,
             margin=dict(l=10, r=10, t=24, b=24),
         )
         return fig
@@ -541,32 +602,32 @@ def build_forecast_chart(product_name: str, fc_result: dict, lang: str, demand_s
     fig.add_trace(go.Scatter(
         x=pd.concat([future_part["ds"], future_part["ds"][::-1]]),
         y=pd.concat([sim_upper, sim_lower[::-1]]),
-        fill="toself", fillcolor="rgba(17, 94, 89, 0.13)",
+        fill="toself", fillcolor="rgba(16, 185, 129, 0.16)",
         line=dict(color="rgba(255,255,255,0)"), hoverinfo="skip",
         name="Range" if lang == "English" else "පරාසය",
     ))
     fig.add_trace(go.Scatter(
         x=past_part["ds"], y=past_part["actual"], mode="lines+markers",
         name="Actual" if lang == "English" else "සැබෑ",
-        line=dict(color="#292524", width=1.8), marker=dict(size=3.5, color="#292524"),
+        line=dict(color="#E5E7EB", width=1.8), marker=dict(size=3.8, color="#22D3EE"),
     ))
     fc_label = "Forecast" if lang == "English" else "අනාවැකිය"
     if demand_shift_pct != 0:
         fc_label += f" ({demand_shift_pct:+d}%)"
     fig.add_trace(go.Scatter(
         x=future_part["ds"], y=sim_yhat, mode="lines",
-        name=fc_label, line=dict(color="#115E59", width=2.5, dash="dash"),
+        name=fc_label, line=dict(color="#10B981", width=2.8, dash="dash"),
     ))
-    fig.add_vline(x=last_actual_date, line_width=1, line_dash="dot", line_color="#A8A29E")
+    fig.add_vline(x=last_actual_date, line_width=1, line_dash="dot", line_color="#6B7280")
 
     fig.update_layout(
         hovermode="x unified",
-        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-        font=dict(color="#57534E", size=11), height=300,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#9CA3AF", size=11), height=300,
         margin=dict(l=8, r=8, t=28, b=16),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        yaxis=dict(title="Units/day" if lang == "English" else "ඒකක", gridcolor="#F5F5F4", zerolinecolor="#D6D3D1"),
-        xaxis=dict(gridcolor="#FAFAF9"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#D1D5DB")),
+        yaxis=dict(title="Units/day" if lang == "English" else "ඒකක", gridcolor="rgba(55,65,81,0.45)", zerolinecolor="#374151"),
+        xaxis=dict(gridcolor="rgba(55,65,81,0.25)"),
     )
     return fig
 
@@ -578,12 +639,12 @@ def build_stock_vs_demand_chart(rec_df: pd.DataFrame, forecast_days: int, lang: 
         fig.add_trace(go.Bar(
             name="On Hand" if lang == "English" else "දැනට තොගය",
             y=top_df["product"], x=top_df["current_stock"], orientation="h",
-            marker_color="#D6D3D1",
+            marker_color="#4B5563",
         ))
     fig.add_trace(go.Bar(
         name=f"Next {forecast_days}d Demand" if lang == "English" else f"දින {forecast_days} ඉල්ලුම",
         y=top_df["product"], x=top_df["predicted_sales"], orientation="h",
-        marker_color="#115E59",
+        marker_color="#10B981",
     ))
     fig.update_layout(
         barmode="group",
@@ -591,13 +652,13 @@ def build_stock_vs_demand_chart(rec_df: pd.DataFrame, forecast_days: int, lang: 
             text=("Stock vs. Projected Demand" if has_stock else f"Projected Demand ({forecast_days}d)")
             if lang == "English"
             else ("දැනට තොගය සහ අපේක්ෂිත ඉල්ලුම" if has_stock else f"දින {forecast_days} අපේක්ෂිත ඉල්ලුම"),
-            font=dict(size=14, color="#1C1917"),
+            font=dict(size=14, color="#F9FAFB"),
         ),
-        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-        font=dict(color="#57534E", size=12), height=410,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#9CA3AF", size=12), height=410,
         margin=dict(l=12, r=16, t=48, b=20),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        xaxis=dict(gridcolor="#F5F5F4", zerolinecolor="#D6D3D1"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(color="#D1D5DB")),
+        xaxis=dict(gridcolor="rgba(55,65,81,0.45)", zerolinecolor="#374151"),
     )
     return fig
 
@@ -606,23 +667,26 @@ def build_budget_donut_chart(rec_df: pd.DataFrame, lang: str) -> go.Figure:
     order_df = rec_df[rec_df["est_order_cost_lkr"] > 0].nlargest(10, "est_order_cost_lkr")
     fig = go.Figure()
     if order_df.empty:
-        fig.add_annotation(text="No unit price data", showarrow=False, font=dict(size=13, color="#78716C"))
+        fig.add_annotation(text="No unit price data", showarrow=False, font=dict(size=13, color="#9CA3AF"))
     else:
         fig.add_trace(go.Pie(
             labels=order_df["product"], values=order_df["est_order_cost_lkr"], hole=0.62,
-            marker=dict(colors=["#115E59", "#0F766E", "#B45309", "#57534E", "#14B8A6", "#78716C", "#D97706", "#A8A29E"]),
+            marker=dict(
+                colors=["#10B981", "#06B6D4", "#F59E0B", "#8B5CF6", "#34D399", "#22D3EE", "#FB7185", "#60A5FA"],
+                line=dict(color="#111827", width=2),
+            ),
             textinfo="percent", textfont=dict(color="#FFFFFF", size=11),
             hovertemplate="<b>%{label}</b><br>%{value:,.0f} (%{percent})<extra></extra>",
         ))
     fig.update_layout(
         title=dict(
             text="Order Budget Share" if lang == "English" else "ඇණවුම් වියදම් බෙදීම",
-            font=dict(size=14, color="#1C1917"),
+            font=dict(size=14, color="#F9FAFB"),
         ),
-        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
-        font=dict(color="#57534E", size=12), height=410,
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#9CA3AF", size=12), height=410,
         margin=dict(l=16, r=16, t=48, b=24),
-        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5),
+        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5, font=dict(color="#D1D5DB")),
     )
     return fig
 
@@ -1008,7 +1072,6 @@ else:
                 st.session_state.pending_prompt = None
                 st.rerun()
 
-        # 3 Quick Prompt Buttons
         st.markdown(f'<div class="quick-lbl">{t["chat_quick_lbl"]}</div>', unsafe_allow_html=True)
         q_cols = st.columns(3, gap="small")
         for idx, (btn_label, full_prompt) in enumerate(t["quick_prompts"]):
@@ -1019,7 +1082,6 @@ else:
 
         st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
 
-        # Chat History Area
         chat_box = st.container(height=420, border=False)
         with chat_box:
             if not st.session_state.chat_messages:
@@ -1029,10 +1091,52 @@ else:
                 for msg in st.session_state.chat_messages:
                     with st.chat_message(msg["role"]):
                         st.markdown(msg["content"])
+                components.html(
+                    """
+                    <script>
+                    const containers = window.parent.document.querySelectorAll('[data-testid="stVerticalBlock"]');
+                    containers.forEach(c => {
+                        if (c.scrollHeight > c.clientHeight && c.clientHeight >= 350 && c.clientHeight <= 500) {
+                            c.scrollTop = c.scrollHeight;
+                        }
+                    });
+                    </script>
+                    """,
+                    height=0,
+                )
 
-        # Handle either typed input or clicked quick prompt
-        typed_prompt = st.chat_input(t["chat_placeholder"])
-        active_prompt = typed_prompt or st.session_state.pending_prompt
+        st.markdown('<div style="height: 6px;"></div>', unsafe_allow_html=True)
+
+        # --- Bottom Input Bar: Type Box on Left, Reply Language Selector on Right ---
+        bar_input, bar_lang = st.columns([3.65, 1.35], vertical_alignment="bottom")
+        with bar_input:
+            with st.form("assistant_input_form", clear_on_submit=True, border=False):
+                inp_c1, inp_c2 = st.columns([5.2, 0.95], vertical_alignment="center")
+                with inp_c1:
+                    typed_prompt = st.text_input(
+                        "prompt",
+                        placeholder=t["chat_placeholder"],
+                        label_visibility="collapsed",
+                    )
+                with inp_c2:
+                    submitted = st.form_submit_button(
+                        "යවන්න" if lang_choice == "සිංහල" else "Send",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+        with bar_lang:
+            reply_lang = st.pills(
+                "පිළිතුර (Reply):" if lang_choice == "සිංහල" else "Reply in:",
+                options=["සිංහල", "English", "Auto"],
+                default="සිංහල" if lang_choice == "සිංහල" else "English",
+                selection_mode="single",
+                key="assistant_reply_lang",
+            )
+            if not reply_lang:
+                reply_lang = "සිංහල" if lang_choice == "සිංහල" else "English"
+
+        active_prompt = (typed_prompt.strip() if submitted and typed_prompt.strip() else None) or st.session_state.pending_prompt
 
         if active_prompt:
             st.session_state.pending_prompt = None
@@ -1050,6 +1154,7 @@ else:
                             forecast_days=forecast_days,
                             safety_stock_pct=safety_stock_pct,
                             has_stock=has_stock,
+                            reply_language=reply_lang,
                         )
                     st.markdown(reply)
 
