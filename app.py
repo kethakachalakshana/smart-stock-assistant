@@ -25,6 +25,18 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+components.html(
+    """
+    <script>
+    const meta = window.parent.document.querySelector('meta[name="viewport"]');
+    if (meta) {
+        meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');
+    }
+    </script>
+    """,
+    height=0,
+)
+
 # --- Minimal Inline SVG Brand Logo & Neon Metric Icons ---
 LOGO_SVG = (
     '<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">'
@@ -395,9 +407,9 @@ button[kind="secondary"]:hover {
     margin: 0.6rem 0 0.45rem 0;
 }
 
-/* Enable normal two-finger pinch-to-zoom on mobile even over charts */
-.js-plotly-plot, .plotly, .main-svg, .nsewdrag {
-    touch-action: pan-x pan-y pinch-zoom !important;
+/* Allow two-finger pinch-zoom to pass through Plotly's drag overlay */
+.nsewdrag {
+    pointer-events: none !important;
 }
 
 </style>
