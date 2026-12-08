@@ -16,7 +16,7 @@ from src.cleaner import clean_sales_data, load_sales_file
 from src.forecaster import forecast_all_products
 from src.recommender import generate_recommendations
 
-APP_NAME = "ShelfLedger"
+APP_NAME = "StockPulse"
 
 st.set_page_config(
     page_title=f"{APP_NAME} — Sales & Inventory Planner",
