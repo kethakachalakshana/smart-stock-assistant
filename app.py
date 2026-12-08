@@ -779,8 +779,7 @@ with top_brand:
         f'<div class="brand-lockup">'
         f'<div class="brand-logo">{LOGO_SVG}</div>'
         f'<div class="brand-text-wrap">'
-        f'<div class="brand-title-line"><span class="brand-name">{APP_NAME}</span>'
-        f'<span class="source-pill"><span class="source-dot"></span>{source_label}</span></div>'
+        f'<div class="brand-title-line"><span class="brand-name">{APP_NAME}</span></div>'
         f'<div class="brand-subtitle">{t["brand_topic"]}</div>'
         f'</div></div>',
         unsafe_allow_html=True,
