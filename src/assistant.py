@@ -138,7 +138,7 @@ LIVE SHOP DATA:
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         temperature=0.45,
-                        max_output_tokens=3500,
+                        max_output_tokens=8192,
                     ),
                 )
                 reply_text = _clean_repetition(response.text or "")
