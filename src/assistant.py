@@ -109,6 +109,13 @@ def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
             else "The configured GEMINI_API_KEY is invalid or lacks permission. Please check your Streamlit Secrets."
         )
 
+    if "404" in err_txt or "not_found" in err_txt:
+        return (
+            "AI model එක යාවත්කාලීන කිරීමක් අවශ්‍යයි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
+            if is_si
+            else "The configured AI model is unavailable. Please update the model version and try again."
+        )
+
     return (
         "AI සහායක සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
         if is_si
@@ -166,10 +173,10 @@ def ask_inventory_assistant(
     for msg in chat_history[-6:]:
         role = "user" if msg["role"] == "user" else "model"
         contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
-    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=user_message)]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
     client = genai.Client(api_key=api_key.strip())
-    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
     last_err = None
     for model_name in models_to_try:
