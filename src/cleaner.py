@@ -112,12 +112,12 @@ def clean_sales_data(
         p_start = grp["ds"].min()
         p_days = all_days[all_days >= p_start]
         reindexed = (
-            grp.set_index("ds")
+            grp.set_index("ds")[["y"]]
             .reindex(p_days, fill_value=0.0)
             .reset_index()
             .rename(columns={"index": "ds"})
         )
-        reindexed["product"] = prod
+        reindexed["product"] = str(prod)
         daily_frames.append(reindexed[["product", "ds", "y"]])
 
     daily_df = pd.concat(daily_frames, ignore_index=True) if daily_frames else pd.DataFrame(columns=["product", "ds", "y"])
