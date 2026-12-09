@@ -15,6 +15,7 @@ from src.forecaster import forecast_all_products
 from src.recommender import generate_recommendations
 
 APP_NAME = "StockPulse"
+MAX_CHAT_TURNS = 15
 
 st.set_page_config(
     page_title=f"{APP_NAME} — Sales & Inventory Planner",
@@ -90,7 +91,6 @@ section[data-testid="stSidebar"] {
     display: none !important;
 }
 
-/* Hide Streamlit's built-in CSV-only download icon on dataframe toolbars */
 [data-testid="stElementToolbarButton"]:has(button[aria-label="Download as CSV"]),
 [data-testid="stElementToolbarButton"] button[aria-label="Download as CSV"],
 [data-testid="stElementToolbar"] button[title="Download as CSV"] {
@@ -363,9 +363,9 @@ button[kind="secondary"]:hover {
 .audit-row {
     display: flex;
     justify-content: space-between;
-    padding: 0.7rem 0.2rem;
+    padding: 0.62rem 0.2rem;
     border-bottom: 1px solid rgba(55, 65, 81, 0.65);
-    font-size: 0.88rem;
+    font-size: 0.87rem;
 }
 .audit-row:last-child { border-bottom: none; }
 .audit-k { color: #9CA3AF; font-weight: 500; }
@@ -409,6 +409,8 @@ TEXT = {
         "col_qty": "Quantity / Sales *",
         "col_stock": "Current Stock",
         "col_price": "Unit Price",
+        "col_supplier": "Supplier (Optional)",
+        "col_shelf_life": "Shelf Life Days (Optional)",
         "opt_none_forecast": "(None - Forecast Only)",
         "opt_none": "(None)",
         "top_n_label": "Products to analyze",
@@ -416,8 +418,14 @@ TEXT = {
         "safety_stock": "Safety stock buffer (%)",
         "lead_time": "Supplier lead time (days)",
         "pack_size": "Order pack / case size",
+        "profit_margin": "Profit margin on price (%)",
+        "profit_margin_help": "Set >0% if your file lists Selling Price (MRP) so Order Budget reflects Wholesale Cost.",
+        "perishable_cap": "Perishable order cap (days)",
+        "perishable_cap_help": "Caps reorder quantities for short-shelf-life items (fresh milk, yoghurt, bread, eggs, etc.).",
         "remove_dups": "Remove duplicate rows",
         "remove_dups_help": "Turn off if your POS exports individual customer bills without timestamps or invoice IDs.",
+        "adjust_stockouts": "Adjust stockout bias",
+        "adjust_stockouts_help": "Replaces zero-sale stockout days with active-day median demand so forecasts aren't underestimated.",
         "eval_acc": "Show forecast error (WAPE)",
         "kpi_urgent": "Urgent Reorders",
         "kpi_units": "Total Order Qty",
@@ -429,8 +437,10 @@ TEXT = {
         "badge_over": "Reduce / discount",
         "badge_balanced": "Balanced",
         "badge_lkr": "LKR est.",
+        "badge_lkr_wholesale": "LKR wholesale",
         "list_title": "Inventory Queue",
         "list_hint": "Select any product row to inspect its forecast & simulate demand",
+        "supplier_filter_all": "All Suppliers",
         "partial_catalog_note": "Showing top {shown} of {total:,} products by sales volume. Change 'Products to analyze' in Upload & Settings to view all.",
         "wa_po_title": "WhatsApp Supplier PO (1-Click Copy)",
         "insp_title": "Product Inspector & Simulator",
@@ -443,6 +453,7 @@ TEXT = {
         "search_placeholder": "Search product...",
         "sim_slider": "What-if demand change (%)",
         "no_data_info": "Click 'Upload & Settings' in the top right to upload a sales file or enable the sample dataset.",
+        "empty_rec_warn": "No valid sales records remained after cleaning. Please check your Date, Product, and Quantity column mapping.",
         "err_read": "Could not read uploaded file",
         "err_process": "Could not process dataset",
         "breakdown_title": "Full Cost & Coverage Breakdown",
@@ -451,6 +462,8 @@ TEXT = {
         "audit_orig": "Original rows uploaded",
         "audit_dup": "Duplicate entries removed",
         "audit_inv": "Invalid dates / quantities fixed",
+        "audit_returns": "Customer returns netted",
+        "audit_stockouts": "Stockout days adjusted",
         "audit_norm": "Product names standardized",
         "audit_range": "Date coverage",
         "audit_prods": "Products analyzed",
@@ -467,6 +480,8 @@ TEXT = {
         "chat_title": "Shop Inventory Assistant",
         "chat_sub": "Ask questions about your stock, budgets, or supplier orders in English, Sinhala, or Singlish.",
         "chat_clear": "Clear Chat",
+        "chat_quota_badge": "Session quota: {rem}/{max} questions left",
+        "chat_quota_reached": "Session limit reached ({max} questions). Refresh the page to start a new session.",
         "chat_quick_lbl": "Quick Questions",
         "chat_placeholder": "Ask in English, Sinhala, or Singlish (e.g., '5 laks walin mulinma ganna oni monawada?')",
         "chat_welcome": "Hello! I have reviewed your latest shop stock and demand forecasts. Click a quick question above or type anything in English, Sinhala, or Singlish.",
@@ -496,6 +511,8 @@ TEXT = {
         "col_qty": "විකුණුම් ප්‍රමාණය *",
         "col_stock": "දැනට තොගය (Stock)",
         "col_price": "ඒකක මිල (Unit Price)",
+        "col_supplier": "සැපයුම්කරු (Supplier)",
+        "col_shelf_life": "කල් ඉකුත් වන දින (Shelf Life)",
         "opt_none_forecast": "(නැත - අනාවැකිය පමණයි)",
         "opt_none": "(නැත)",
         "top_n_label": "විශ්ලේෂණය කරන භාණ්ඩ ගණන",
@@ -503,8 +520,14 @@ TEXT = {
         "safety_stock": "ආරක්ෂිත තොගය (%)",
         "lead_time": "බඩු ලැබීමට ගතවන දින (Lead Time)",
         "pack_size": "ඇණවුම් පැකට් / පෙට්ටි ප්‍රමාණය",
+        "profit_margin": "ලාභ ආන්තිකය / Profit Margin (%)",
+        "profit_margin_help": "ඔබේ file එකේ තියෙන්නේ විකුණුම් මිල (MRP) නම්, තොග මිල ඇස්තමේන්තු කිරීමට ලාභ ප්‍රතිශතය මෙහි දෙන්න.",
+        "perishable_cap": "ඉක්මනින් නරක් වන භාණ්ඩ සීමාව (දින)",
+        "perishable_cap_help": "කිරි, යෝගට්, පාන්, බිත්තර වැනි ඉක්මනින් කල් ඉකුත් වන භාණ්ඩ වැඩි දින ගණනකට ඇණවුම් වීම වළක්වයි.",
         "remove_dups": "අනුපිටපත් (Duplicates) ඉවත් කරන්න",
         "remove_dups_help": "වෙලාව හෝ බිල් අංකය නැති POS බිල්පත් file එකක් නම් මෙය Off කරන්න.",
+        "adjust_stockouts": "තොග අවසන් වූ දින නිවැරදි කරන්න",
+        "adjust_stockouts_help": "භාණ්ඩ ඉවර වී තිබූ දින නිසා ඉදිරි අනාවැකිය අඩුවෙන් ගණනය වීම වළක්වයි.",
         "eval_acc": "නිරවද්‍යතාවය (WAPE) පෙන්වන්න",
         "kpi_urgent": "වහාම ඇණවුම් කළ යුතු",
         "kpi_units": "මුළු ඇණවුම් ඒකක",
@@ -516,8 +539,10 @@ TEXT = {
         "badge_over": "අඩු කරන්න / Discount",
         "badge_balanced": "සමතුලිතයි",
         "badge_lkr": "රු. ඇස්තමේන්තුව",
+        "badge_lkr_wholesale": "රු. තොග මිල",
         "list_title": "තොග ක්‍රියාමාර්ග ලැයිස්තුව",
         "list_hint": "අනාවැකිය බැලීමට පහළ ඕනෑම භාණ්ඩයක් click කරන්න",
+        "supplier_filter_all": "සියලුම සැපයුම්කරුවන්",
         "partial_catalog_note": "මුළු භාණ්ඩ {total:,}න් වැඩියෙන්ම විකිණෙන භාණ්ඩ {shown}ක් පෙන්වයි. සියල්ල බැලීමට 'File Upload සහ සැකසුම්' තුළින් වෙනස් කරන්න.",
         "wa_po_title": "Supplier ට යවන WhatsApp ඇණවුම (Copy කරගන්න)",
         "insp_title": "භාණ්ඩ විස්තර සහ Simulator",
@@ -530,6 +555,7 @@ TEXT = {
         "search_placeholder": "භාණ්ඩයේ නමින් සොයන්න...",
         "sim_slider": "ඉල්ලුම වෙනස් වීම අත්හදා බලන්න (%)",
         "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර file එකක් දාන්න.",
+        "empty_rec_warn": "පිරිසිදු කිරීමෙන් පසු වලංගු විකුණුම් දත්ත හමු නොවීය. කරුණාකර Date, Product, සහ Quantity තීරු ගැලපීම පරීක්ෂා කරන්න.",
         "err_read": "File එක කියවීමට නොහැකි විය",
         "err_process": "දත්ත සැකසීමේ දෝෂයකි",
         "breakdown_title": "සම්පූර්ණ වියදම් සහ තොග විස්තරය",
@@ -538,6 +564,8 @@ TEXT = {
         "audit_orig": "උඩුගත කළ මුළු පේළි ගණන",
         "audit_dup": "ඉවත් කළ අනුපිටපත් (Duplicates)",
         "audit_inv": "නිවැරදි කළ දින / ප්‍රමාණ දෝෂ",
+        "audit_returns": "ගැලපූ ආපසු ගෙනා භාණ්ඩ (Returns)",
+        "audit_stockouts": "නිවැරදි කළ තොග අවසන් දින",
         "audit_norm": "සම්මත කළ භාණ්ඩ නාමයන්",
         "audit_range": "දත්ත කාල පරාසය",
         "audit_prods": "විශ්ලේෂණය කළ භාණ්ඩ",
@@ -554,6 +582,8 @@ TEXT = {
         "chat_title": "කඩේ තොග සහායක (AI Assistant)",
         "chat_sub": "ඔබේ තොග, වියදම්, සහ ඇණවුම් ගැන සිංහලෙන්, Singlish වලින්, හෝ English වලින් ඕනෑම ප්‍රශ්නයක් අහන්න.",
         "chat_clear": "Chat මකන්න",
+        "chat_quota_badge": "මෙම සැසියේ ඉතිරි ප්‍රශ්න: {rem}/{max}",
+        "chat_quota_reached": "මෙම සැසිය සඳහා ප්‍රශ්න සීමාව ({max}) අවසන් විය. අලුත් සැසියක් ආරම්භ කිරීමට පිටුව Refresh කරන්න.",
         "chat_quick_lbl": "ඉක්මන් ප්‍රශ්න (Click කර අහන්න)",
         "chat_placeholder": "සිංහලෙන්, Singlish වලින්, හෝ English වලින් ප්‍රශ්නය ලියන්න...",
         "chat_welcome": "ආයුබෝවන්! මම ඔබේ කඩේ දැනට ඇති තොග සහ ඉදිරි අනාවැකි දත්ත පරීක්ෂා කළා. ඉහළ තියෙන ඉක්මන් ප්‍රශ්නයක් click කරන්න, නැත්නම් ඔබට දැනගන්න ඕන දෙයක් පහළින් අහන්න.",
@@ -599,9 +629,11 @@ def _prepare_export_df(df: pd.DataFrame, lang: str, forecast_days: int) -> pd.Da
     rename_map = (
         {
             "product": "Product",
+            "supplier": "Supplier",
             "current_stock": "Current Stock",
             "predicted_sales": f"{forecast_days}d Demand",
             "order_qty": "Order Qty",
+            "unit_cost": "Unit Cost (LKR)",
             "unit_price": "Unit Price (LKR)",
             "est_order_cost_lkr": "Est. Cost (LKR)",
             action_col: "Action",
@@ -610,9 +642,11 @@ def _prepare_export_df(df: pd.DataFrame, lang: str, forecast_days: int) -> pd.Da
         if lang == "English"
         else {
             "product": "භාණ්ඩය",
+            "supplier": "සැපයුම්කරු",
             "current_stock": "දැනට තොගය",
             "predicted_sales": f"දින {forecast_days} ඉල්ලුම",
             "order_qty": "ඇණවුම් ප්‍රමාණය",
+            "unit_cost": "ඒකක ගැනුම් මිල (රු.)",
             "unit_price": "ඒකක මිල (රු.)",
             "est_order_cost_lkr": "ඇස්තමේන්තු වියදම (රු.)",
             action_col: "පියවර",
@@ -761,19 +795,41 @@ def _render_export_popover(
 
 def _create_blank_template() -> bytes:
     sample = pd.DataFrame([
-        {"Sale Date": "2026-10-01", "Item Name": "Sunlight Soap 100g", "Qty Sold": 12, "Current Stock": 80, "Unit Price (LKR)": 160},
-        {"Sale Date": "2026-10-02", "Item Name": "Munchee Cream Cracker", "Qty Sold": 9, "Current Stock": 45, "Unit Price (LKR)": 320},
+        {
+            "Sale Date": "2026-10-01",
+            "Item Name": "Sunlight Soap 100g",
+            "Qty Sold": 12,
+            "Current Stock": 80,
+            "Unit Price (LKR)": 160,
+            "Supplier": "Unilever Distributors",
+            "Shelf Life (Days)": 365,
+        },
+        {
+            "Sale Date": "2026-10-02",
+            "Item Name": "Ambewela Fresh Milk 1L",
+            "Qty Sold": 9,
+            "Current Stock": 18,
+            "Unit Price (LKR)": 590,
+            "Supplier": "Ambewela Dairy",
+            "Shelf Life (Days)": 7,
+        },
     ])
     return _df_to_excel_bytes(sample, sheet_name="Sales_Template")
 
 
-def _format_whatsapp_po(po_df: pd.DataFrame, lang: str, forecast_days: int) -> str:
+def _format_whatsapp_po(
+    po_df: pd.DataFrame,
+    lang: str,
+    forecast_days: int,
+    supplier_name: str | None = None,
+) -> str:
     if po_df.empty:
         return "No items currently require ordering." if lang == "English" else "දැනට ඇණවුම් කිරීමට අවශ්‍ය භාණ්ඩ නොමැත."
+    sup_suffix = f" ({supplier_name})" if supplier_name else ""
     header = (
-        f"*Purchase Order ({forecast_days}-Day Plan) — {APP_NAME}*"
+        f"*Purchase Order{sup_suffix} — {forecast_days}-Day Plan ({APP_NAME})*"
         if lang == "English"
-        else f"*භාණ්ඩ ඇණවුම (දින {forecast_days} සැලසුම) — {APP_NAME}*"
+        else f"*භාණ්ඩ ඇණවුම{sup_suffix} — දින {forecast_days} සැලසුම ({APP_NAME})*"
     )
     lines = [header, ""]
     for idx, r in enumerate(po_df.itertuples(), start=1):
@@ -804,18 +860,24 @@ def run_cached_pipeline(
     forecast_days: int,
     evaluate_accuracy: bool,
     remove_duplicates: bool = True,
+    adjust_stockouts: bool = True,
 ):
     daily_df, meta_df, audit_report = clean_sales_data(
         raw_df,
         column_map=column_map,
         top_n_products=top_n_products,
         remove_duplicates=remove_duplicates,
+        adjust_stockouts=adjust_stockouts,
     )
-    forecasts = forecast_all_products(
-        daily_df,
-        forecast_days=forecast_days,
-        evaluate_accuracy=evaluate_accuracy,
-        max_workers=2,
+    forecasts = (
+        forecast_all_products(
+            daily_df,
+            forecast_days=forecast_days,
+            evaluate_accuracy=evaluate_accuracy,
+            max_workers=2,
+        )
+        if not daily_df.empty
+        else {}
     )
     return daily_df, meta_df, audit_report, forecasts
 
@@ -950,6 +1012,8 @@ if "active_view" not in st.session_state:
     st.session_state.active_view = "workbench"
 if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
+if "chat_turns_used" not in st.session_state:
+    st.session_state.chat_turns_used = 0
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
 if "persisted_raw_df" not in st.session_state:
@@ -991,7 +1055,22 @@ with top_actions:
             safety_stock_pct = st.slider(t["safety_stock"], min_value=0, max_value=40, value=15, step=5)
             lead_time_days = st.slider(t["lead_time"], min_value=0, max_value=14, value=3, step=1)
             pack_size = st.selectbox(t["pack_size"], [1, 5, 10, 12, 24], index=0)
+            profit_margin_pct = st.slider(
+                t["profit_margin"], min_value=0, max_value=50, value=0, step=5, help=t["profit_margin_help"]
+            )
+            perishable_max_days = st.selectbox(
+                t["perishable_cap"],
+                options=[0, 3, 5, 7, 10, 14],
+                index=3,
+                format_func=lambda x: (
+                    ("Off" if lang_choice == "English" else "අක්‍රීයයි")
+                    if x == 0
+                    else (f"{x} days" if lang_choice == "English" else f"දින {x}")
+                ),
+                help=t["perishable_cap_help"],
+            )
             remove_duplicates = st.toggle(t["remove_dups"], value=True, help=t["remove_dups_help"])
+            adjust_stockouts = st.toggle(t["adjust_stockouts"], value=True, help=t["adjust_stockouts_help"])
             evaluate_accuracy = st.toggle(t["eval_acc"], value=False)
 
             col_map_placeholder = st.container()
@@ -1080,6 +1159,10 @@ with col_map_placeholder:
         col_stock = st.selectbox(t["col_stock"], stock_options, index=_guess_optional_index(cols, ["stock", "inventory", "balance", "on_hand"]))
         price_options = [t["opt_none"]] + cols
         col_price = st.selectbox(t["col_price"], price_options, index=_guess_optional_index(cols, ["price", "cost", "lkr", "rate"]))
+        sup_options = [t["opt_none"]] + cols
+        col_supplier = st.selectbox(t["col_supplier"], sup_options, index=_guess_optional_index(cols, ["supplier", "vendor", "distributor", "brand"]))
+        shelf_options = [t["opt_none"]] + cols
+        col_shelf = st.selectbox(t["col_shelf_life"], shelf_options, index=_guess_optional_index(cols, ["shelf", "expiry", "expire", "perishable"]))
 
     column_map = {
         "date": col_date,
@@ -1087,15 +1170,24 @@ with col_map_placeholder:
         "quantity": col_qty,
         "current_stock": None if col_stock == t["opt_none_forecast"] else col_stock,
         "unit_price": None if col_price == t["opt_none"] else col_price,
+        "supplier": None if col_supplier == t["opt_none"] else col_supplier,
+        "shelf_life": None if col_shelf == t["opt_none"] else col_shelf,
     }
 
 try:
     spinner_msg = "Updating demand projections..." if lang_choice == "English" else "ඉල්ලුම් අනාවැකි යාවත්කාලීන වෙමින්..."
     with st.spinner(spinner_msg):
         daily_df, meta_df, audit_report, forecasts = run_cached_pipeline(
-            raw_df, column_map, top_n_products, forecast_days, evaluate_accuracy, remove_duplicates
+            raw_df,
+            column_map,
+            top_n_products,
+            forecast_days,
+            evaluate_accuracy,
+            remove_duplicates,
+            adjust_stockouts,
         )
     has_stock = audit_report["has_stock_data"]
+    has_supplier = audit_report["has_supplier_data"]
     rec_df = generate_recommendations(
         meta_df,
         forecasts,
@@ -1104,9 +1196,15 @@ try:
         has_stock_data=has_stock,
         lead_time_days=lead_time_days,
         pack_size=pack_size,
+        profit_margin_pct=profit_margin_pct,
+        perishable_max_days=perishable_max_days,
     )
 except Exception as e:
     st.error(f"{t['err_process']}: {e}")
+    st.stop()
+
+if rec_df.empty:
+    st.warning(t["empty_rec_warn"])
     st.stop()
 
 action_col = "action_en" if lang_choice == "English" else "action_si"
@@ -1121,6 +1219,7 @@ total_order_budget = float(rec_df["est_order_cost_lkr"].sum())
 urgent_note = f'<span class="badge-red">{t["badge_urgent"]}</span>' if (has_stock and urgent_count > 0) else f'<span class="ledger-hint">{t["badge_clear"]}</span>'
 over_note = f'<span class="badge-amber">{t["badge_over"]}</span>' if (has_stock and overstock_count > 0) else f'<span class="ledger-hint">{t["badge_balanced"]}</span>'
 plan_note = t["badge_plan"].format(d=forecast_days)
+budget_hint = t["badge_lkr_wholesale"] if profit_margin_pct > 0 else t["badge_lkr"]
 
 st.markdown(
     f'<div class="ledger-bar">'
@@ -1129,7 +1228,7 @@ st.markdown(
     f'<div class="ledger-cell"><div class="ledger-head"><span class="ledger-label">{t["kpi_units"]}</span>{ICON_BOX}</div>'
     f'<div class="ledger-main"><span class="ledger-val">{total_order_units:,}</span><span class="badge-teal">{plan_note}</span></div></div>'
     f'<div class="ledger-cell"><div class="ledger-head"><span class="ledger-label">{t["kpi_budget"]}</span>{ICON_WALLET}</div>'
-    f'<div class="ledger-main"><span class="ledger-val">{f"{total_order_budget:,.0f}" if total_order_budget > 0 else "—"}</span><span class="ledger-hint">{t["badge_lkr"]}</span></div></div>'
+    f'<div class="ledger-main"><span class="ledger-val">{f"{total_order_budget:,.0f}" if total_order_budget > 0 else "—"}</span><span class="ledger-hint">{budget_hint}</span></div></div>'
     f'<div class="ledger-cell"><div class="ledger-head"><span class="ledger-label">{t["kpi_overstock"]}</span>{ICON_TREND_DOWN}</div>'
     f'<div class="ledger-main"><span class="ledger-val">{overstock_count if has_stock else "—"}</span>{over_note}</div></div>'
     f'</div>',
@@ -1141,6 +1240,25 @@ if st.session_state.active_view == "workbench":
 
     with left_pane:
         with st.container(border=True):
+            # Optional Supplier filter (scopes Queue, Export PO, and WhatsApp PO together)
+            selected_supplier = None
+            if has_supplier:
+                suppliers = sorted(rec_df["supplier"].dropna().unique().tolist())
+                if len(suppliers) > 1:
+                    sup_choice = st.selectbox(
+                        "supplier_filter",
+                        options=[t["supplier_filter_all"]] + suppliers,
+                        label_visibility="collapsed",
+                    )
+                    if sup_choice != t["supplier_filter_all"]:
+                        selected_supplier = sup_choice
+
+            scoped_rec_df = (
+                rec_df[rec_df["supplier"] == selected_supplier].copy()
+                if selected_supplier
+                else rec_df.copy()
+            )
+
             h_l, h_r = st.columns([1.5, 0.9], vertical_alignment="center")
             with h_l:
                 st.markdown(
@@ -1148,16 +1266,20 @@ if st.session_state.active_view == "workbench":
                     f'<div class="pane-sub">{t["list_hint"]}</div>',
                     unsafe_allow_html=True,
                 )
-            po_df = rec_df[rec_df["order_qty"] > 0][
-                ["product", "current_stock", "predicted_sales", "order_qty", "unit_price", "est_order_cost_lkr", action_col, reason_col]
-            ].copy()
+
+            po_cols = ["product", "current_stock", "predicted_sales", "order_qty", "unit_cost", "est_order_cost_lkr", action_col, reason_col]
+            if has_supplier:
+                po_cols.insert(1, "supplier")
+            po_df = scoped_rec_df[scoped_rec_df["order_qty"] > 0][po_cols].copy()
+
             with h_r:
                 if not po_df.empty:
                     po_clean = _prepare_export_df(po_df, lang_choice, forecast_days)
+                    sup_tag = f" — {selected_supplier}" if selected_supplier else ""
                     po_title = (
-                        f"Purchase Order Plan ({forecast_days} Days)"
+                        f"Purchase Order Plan ({forecast_days} Days){sup_tag}"
                         if lang_choice == "English"
-                        else f"භාණ්ඩ ඇණවුම් සැලසුම (දින {forecast_days})"
+                        else f"භාණ්ඩ ඇණවුම් සැලසුම (දින {forecast_days}){sup_tag}"
                     )
                     po_summary = (
                         f"Generated: {today_str} &nbsp;|&nbsp; Items: {len(po_df)} &nbsp;|&nbsp; "
@@ -1166,11 +1288,13 @@ if st.session_state.active_view == "workbench":
                         else f"දිනය: {today_str} &nbsp;|&nbsp; භාණ්ඩ: {len(po_df)} &nbsp;|&nbsp; "
                         f"මුළු ඒකක: {int(po_df['order_qty'].sum()):,} &nbsp;|&nbsp; ඇස්තමේන්තු වියදම: රු. {float(po_df['est_order_cost_lkr'].sum()):,.0f}"
                     )
+                    safe_sup_slug = re.sub(r"[^A-Za-z0-9]+", "_", selected_supplier).strip("_") if selected_supplier else ""
+                    file_prefix = f"StockPulse_PO_{safe_sup_slug}_{forecast_days}d" if safe_sup_slug else f"StockPulse_PO_{forecast_days}days"
                     _render_export_popover(
                         po_clean,
                         po_title,
                         po_summary,
-                        f"StockPulse_PO_{forecast_days}days",
+                        file_prefix,
                         "Purchase_Order",
                         t["export_btn"],
                         lang_choice,
@@ -1192,7 +1316,7 @@ if st.session_state.active_view == "workbench":
                 search_q = st.text_input("search", placeholder=t["search_placeholder"], label_visibility="collapsed")
             with fc2:
                 status_labels = t["status_labels"]
-                avail_st = rec_df["status_code"].unique().tolist()
+                avail_st = scoped_rec_df["status_code"].unique().tolist()
                 sel_st = st.multiselect(
                     "status",
                     options=avail_st,
@@ -1201,7 +1325,7 @@ if st.session_state.active_view == "workbench":
                     label_visibility="collapsed",
                 )
 
-            filt_df = rec_df[rec_df["status_code"].isin(sel_st)].copy()
+            filt_df = scoped_rec_df[scoped_rec_df["status_code"].isin(sel_st)].copy()
             if search_q.strip():
                 filt_df = filt_df[filt_df["product"].str.contains(search_q.strip(), case=False, na=False)]
 
@@ -1234,7 +1358,10 @@ if st.session_state.active_view == "workbench":
             )
 
             with st.expander(t["wa_po_title"], expanded=False):
-                st.code(_format_whatsapp_po(po_df, lang_choice, forecast_days), language="markdown")
+                st.code(
+                    _format_whatsapp_po(po_df, lang_choice, forecast_days, supplier_name=selected_supplier),
+                    language="markdown",
+                )
 
     selected_rows = event.selection.rows if hasattr(event, "selection") else []
     if not filt_df.empty:
@@ -1268,12 +1395,15 @@ if st.session_state.active_view == "workbench":
             demand_shift = st.slider(t["sim_slider"], min_value=-30, max_value=50, value=0, step=5)
 
             curr_stk_val = int(prod_row["current_stock"]) if pd.notna(prod_row["current_stock"]) else 0
+            eff_days = int(prod_row["effective_horizon_days"])
             sim_pred = int(round(prod_row["predicted_sales"] * (1 + demand_shift / 100.0)))
-            sim_lead = (sim_pred / max(1, forecast_days)) * max(0, lead_time_days)
-            sim_safety = sim_pred * (safety_stock_pct / 100.0)
-            raw_sim_order = max(0, math.ceil((sim_pred + sim_lead + sim_safety) - curr_stk_val))
+            daily_sim_rate = (prod_row["predicted_sales"] / max(1, forecast_days)) * (1 + demand_shift / 100.0)
+            sim_eff_demand = daily_sim_rate * eff_days
+            sim_lead = daily_sim_rate * max(0, lead_time_days)
+            sim_safety = sim_eff_demand * (safety_stock_pct / 100.0)
+            raw_sim_order = max(0, math.ceil((sim_eff_demand + sim_lead + sim_safety) - curr_stk_val)) if has_stock else max(0, math.ceil(sim_eff_demand + sim_lead + sim_safety))
             sim_order = int(math.ceil(raw_sim_order / pack_size) * pack_size) if (raw_sim_order > 0 and pack_size > 1) else raw_sim_order
-            sim_cost = sim_order * float(prod_row["unit_price"])
+            sim_cost = sim_order * float(prod_row["unit_cost"])
 
             order_diff = sim_order - int(prod_row["order_qty"])
             diff_txt = t["delta_vs_base"].format(d=order_diff) if demand_shift != 0 else t["delta_trend"].format(t=prod_row["trend_change_pct"])
@@ -1320,7 +1450,10 @@ elif st.session_state.active_view == "analytics":
             )
 
     with st.container(border=True):
-        full_df = rec_df[["product", action_col, "current_stock", "predicted_sales", "order_qty", "est_order_cost_lkr", reason_col]].copy()
+        bd_cols = ["product", action_col, "current_stock", "predicted_sales", "order_qty", "est_order_cost_lkr", reason_col]
+        if has_supplier:
+            bd_cols.insert(1, "supplier")
+        full_df = rec_df[bd_cols].copy()
         full_df[action_col] = full_df[action_col].apply(_strip_leading_emoji)
 
         b_l, b_r = st.columns([4.2, 0.9], vertical_alignment="center")
@@ -1351,6 +1484,7 @@ elif st.session_state.active_view == "analytics":
             hide_index=True,
             column_config={
                 "product": "Product" if lang_choice == "English" else "භාණ්ඩය",
+                "supplier": "Supplier" if lang_choice == "English" else "සැපයුම්කරු",
                 action_col: "Recommendation" if lang_choice == "English" else "නිර්දේශය",
                 "current_stock": st.column_config.NumberColumn("On Hand" if lang_choice == "English" else "දැනට තොගය", format="%d"),
                 "predicted_sales": st.column_config.NumberColumn(f"{forecast_days}d Demand" if lang_choice == "English" else f"දින {forecast_days} ඉල්ලුම", format="%d"),
@@ -1373,6 +1507,8 @@ elif st.session_state.active_view == "audit":
                 f'<div class="audit-row"><span class="audit-k">{t["audit_orig"]}</span><span class="audit-v">{audit_report["original_rows"]:,}</span></div>'
                 f'<div class="audit-row"><span class="audit-k">{t["audit_dup"]}</span><span class="audit-v">{audit_report["duplicates_removed"]:,}</span></div>'
                 f'<div class="audit-row"><span class="audit-k">{t["audit_inv"]}</span><span class="audit-v">{audit_report["invalid_dates_removed"] + audit_report["invalid_qty_removed"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_returns"]}</span><span class="audit-v">{audit_report["returns_processed"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_stockouts"]}</span><span class="audit-v">{audit_report["stockout_days_adjusted"]:,}</span></div>'
                 f'<div class="audit-row"><span class="audit-k">{t["audit_norm"]}</span><span class="audit-v">{audit_report["merged_name_variants"]:,}</span></div>'
                 f'<div class="audit-row"><span class="audit-k">{t["audit_range"]}</span><span class="audit-v">{audit_report["date_range_start"]} → {audit_report["date_range_end"]}</span></div>'
                 f'<div class="audit-row"><span class="audit-k">{t["audit_prods"]}</span><span class="audit-v">{audit_report["unique_products"]} / {audit_report["total_unique_products"]:,}</span></div>'
@@ -1402,17 +1538,19 @@ elif st.session_state.active_view == "audit":
                     "raw_sample",
                 )
             st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
-            st.dataframe(raw_sample_df, use_container_width=True, height=340)
+            st.dataframe(raw_sample_df, use_container_width=True, height=380)
 
 else:
     api_key = _get_gemini_api_key()
+    remaining_turns = max(0, MAX_CHAT_TURNS - st.session_state.chat_turns_used)
 
     with st.container(border=True):
         ch_head, ch_btn = st.columns([4.5, 1.0], vertical_alignment="center")
         with ch_head:
+            quota_txt = t["chat_quota_badge"].format(rem=remaining_turns, max=MAX_CHAT_TURNS)
             st.markdown(
                 f'<div class="pane-title">{t["chat_title"]}</div>'
-                f'<div class="pane-sub">{t["chat_sub"]}</div>',
+                f'<div class="pane-sub">{t["chat_sub"]} &nbsp;·&nbsp; <span style="color:#34D399;">{quota_txt}</span></div>',
                 unsafe_allow_html=True,
             )
         with ch_btn:
@@ -1425,7 +1563,7 @@ else:
         q_cols = st.columns(3, gap="small")
         for idx, (btn_label, full_prompt) in enumerate(t["quick_prompts"]):
             with q_cols[idx]:
-                if st.button(btn_label, key=f"qp_{idx}", use_container_width=True):
+                if st.button(btn_label, key=f"qp_{idx}", use_container_width=True, disabled=(remaining_turns == 0)):
                     st.session_state.pending_prompt = full_prompt
                     st.rerun()
 
@@ -1465,12 +1603,14 @@ else:
                         "prompt",
                         placeholder=t["chat_placeholder"],
                         label_visibility="collapsed",
+                        disabled=(remaining_turns == 0),
                     )
                 with inp_c2:
                     submitted = st.form_submit_button(
                         "යවන්න" if lang_choice == "සිංහල" else "Send",
                         type="primary",
                         use_container_width=True,
+                        disabled=(remaining_turns == 0),
                     )
 
         with bar_lang:
@@ -1484,9 +1624,12 @@ else:
             if not reply_lang:
                 reply_lang = "සිංහල" if lang_choice == "සිංහල" else "English"
 
+        if remaining_turns == 0:
+            st.warning(t["chat_quota_reached"].format(max=MAX_CHAT_TURNS))
+
         active_prompt = (typed_prompt.strip() if submitted and typed_prompt.strip() else None) or st.session_state.pending_prompt
 
-        if active_prompt:
+        if active_prompt and remaining_turns > 0:
             st.session_state.pending_prompt = None
             with chat_box:
                 with st.chat_message("user"):
@@ -1508,4 +1651,5 @@ else:
 
             st.session_state.chat_messages.append({"role": "user", "content": active_prompt})
             st.session_state.chat_messages.append({"role": "assistant", "content": reply})
+            st.session_state.chat_turns_used += 1
             st.rerun()
