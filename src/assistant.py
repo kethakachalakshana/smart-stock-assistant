@@ -1,10 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import re
 import pandas as pd
 from google import genai
 from google.genai import types
 
-# In-memory caches to keep connections warm and avoid repeated model discovery
-_CLIENT_CACHE: dict[str, genai.Client] = {}
+# Cache only model names (never cache HTTP clients so sockets don't go stale across reruns)
 _DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
 _WORKING_MODEL_CACHE: dict[str, str] = {}
 
@@ -14,6 +14,18 @@ _STOP_WORDS = {
     "item", "product", "products", "supplier", "suppliers", "lkr", "need", "should",
     "monawada", "ganna", "ooni", "oni", "dan", "mage", "kade", "badu", "kiyanna",
 }
+
+
+def _run_with_timeout(fn, timeout_sec: float):
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(fn)
+    try:
+        return future.result(timeout=timeout_sec)
+    except FuturesTimeoutError as exc:
+        future.cancel()
+        raise TimeoutError(f"AI request timed out after {timeout_sec}s") from exc
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> pd.DataFrame:
@@ -59,7 +71,6 @@ def _build_compact_inventory_context(
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
     other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
 
-    # Always include user-mentioned products + urgent + overstock + top priority items
     compact_df = (
         pd.concat([matched_df, urgent_df, over_df, other_df], ignore_index=True)
         .drop_duplicates(subset=["product"])
@@ -75,7 +86,6 @@ def _build_compact_inventory_context(
     )
     perishable_count = int(rec_df["is_perishable"].sum()) if "is_perishable" in rec_df.columns else 0
 
-    # Pre-compute exact financial totals in Python to prevent LLM arithmetic mistakes
     total_order_units = int(rec_df["order_qty"].sum())
     total_order_cost = float(rec_df["est_order_cost_lkr"].sum())
     urgent_total_cost = float(urgent_df["est_order_cost_lkr"].sum()) if not urgent_df.empty else 0.0
@@ -88,7 +98,6 @@ def _build_compact_inventory_context(
         else 0.0
     )
 
-    # Pre-compute running cumulative budget for urgent items sorted by lowest stock cover first
     urgent_cum_map: dict[str, float] = {}
     if not urgent_df.empty:
         urgent_sorted = urgent_df.sort_values(
@@ -113,7 +122,6 @@ def _build_compact_inventory_context(
             "Pricing note: Wholesale UnitCost = Selling Price minus Profit Margin %; EstCost = OrderQty * UnitCost."
         )
 
-    # Exact supplier-wise order totals
     if has_supplier:
         ord_df = rec_df[rec_df["order_qty"] > 0]
         if not ord_df.empty:
@@ -171,26 +179,24 @@ def _build_compact_inventory_context(
     return "\n".join(summary_lines)
 
 
-def _get_client(api_key: str) -> genai.Client:
-    cache_key = api_key[-8:]
-    if cache_key in _CLIENT_CACHE:
-        return _CLIENT_CACHE[cache_key]
+def _create_client(api_key: str) -> genai.Client:
     try:
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=25_000),
-        )
+        if hasattr(types, "HttpRetryOptions"):
+            opts = types.HttpOptions(
+                timeout=20_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            )
+        else:
+            opts = types.HttpOptions(timeout=20_000)
+        return genai.Client(api_key=api_key, http_options=opts)
     except Exception:
-        client = genai.Client(api_key=api_key)
-    _CLIENT_CACHE[cache_key] = client
-    return client
+        return genai.Client(api_key=api_key)
 
 
 def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
     if cache_key in _DISCOVERED_MODELS_CACHE:
         return _DISCOVERED_MODELS_CACHE[cache_key]
 
-    # Full-quality fast Flash models first; flash-lite kept strictly as fallback
     preferred = [
         "gemini-3.8-flash",
         "gemini-2.5-flash",
@@ -200,7 +206,8 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
     ]
     discovered: list[str] = []
     try:
-        for m in client.models.list():
+        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=8.0)
+        for m in raw_models:
             name = getattr(m, "name", "") or ""
             short_name = name.replace("models/", "").strip()
             lower_n = short_name.lower()
@@ -230,7 +237,6 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
         if p in discovered and p not in ordered:
             ordered.append(p)
 
-    # Prefer full stable flash models over lite/preview if new versions appear
     stable_flash = sorted(
         [
             d for d in discovered
@@ -252,7 +258,7 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
     if not ordered:
         ordered = preferred[:3]
 
-    final_list = ordered[:4]
+    final_list = ordered[:3]
     _DISCOVERED_MODELS_CACHE[cache_key] = final_list
     return final_list
 
@@ -260,6 +266,13 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
 def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
     err_txt = str(err or "").lower()
     is_si = reply_language == "සිංහල"
+
+    if isinstance(err, TimeoutError) or "timed out" in err_txt or "timeout" in err_txt:
+        return (
+            "AI සේවාවෙන් පිළිතුරු ලැබීමට ප්‍රමාද විය. කරුණාකර තත්පර 10කින් නැවත පණිවිඩය යවන්න."
+            if is_si
+            else "The AI service took too long to respond. Please wait a few seconds and try again."
+        )
 
     if any(k in err_txt for k in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
         return (
@@ -294,7 +307,6 @@ def _generate_with_safe_config(
         "max_output_tokens": 8192,
     }
 
-    # Cap thinking tokens lightly on 2.5-flash so math/Sinhala stay accurate without long delays
     use_light_thinking = (
         hasattr(types, "ThinkingConfig")
         and "2.5-flash" in model_name.lower()
@@ -305,19 +317,25 @@ def _generate_with_safe_config(
         try:
             kwargs_with_think = dict(base_kwargs)
             kwargs_with_think["thinking_config"] = types.ThinkingConfig(thinking_budget=256)
-            return client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=types.GenerateContentConfig(**kwargs_with_think),
+            return _run_with_timeout(
+                lambda: client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**kwargs_with_think),
+                ),
+                timeout_sec=22.0,
             )
         except Exception as e:
             if "thinking" not in str(e).lower():
                 raise
 
-    return client.models.generate_content(
-        model=model_name,
-        contents=contents,
-        config=types.GenerateContentConfig(**base_kwargs),
+    return _run_with_timeout(
+        lambda: client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(**base_kwargs),
+        ),
+        timeout_sec=22.0,
     )
 
 
@@ -376,11 +394,13 @@ def ask_inventory_assistant(
 
     contents = []
     for msg in chat_history[-6:]:
-        hist_role = "user" if msg["role"] == "user" else "model"
+        if msg.get("is_notice"):
+            continue
+        hist_role = "user" if msg.get("role") == "user" else "model"
         contents.append(types.Content(role=hist_role, parts=[types.Part.from_text(text=msg["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
-    client = _get_client(clean_key)
+    client = _create_client(clean_key)
     cache_key = clean_key[-8:]
     base_models = _discover_available_models(client, cache_key)
 
@@ -389,8 +409,9 @@ def ask_inventory_assistant(
     if cached_winner:
         models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
+    # Try at most 2 models per turn so UI stays responsive
     last_err = None
-    for model_name in models_to_try:
+    for model_name in models_to_try[:2]:
         try:
             response = _generate_with_safe_config(
                 client=client,
