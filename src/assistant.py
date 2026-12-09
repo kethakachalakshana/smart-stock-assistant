@@ -1,6 +1,45 @@
+import re
 import pandas as pd
 from google import genai
 from google.genai import types
+
+# In-memory caches to keep connections warm and avoid repeated model discovery
+_CLIENT_CACHE: dict[str, genai.Client] = {}
+_DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
+_WORKING_MODEL_CACHE: dict[str, str] = {}
+
+_STOP_WORDS = {
+    "the", "and", "for", "with", "this", "that", "from", "have", "what", "which",
+    "how", "many", "much", "order", "stock", "price", "cost", "units", "items",
+    "item", "product", "products", "supplier", "suppliers", "lkr", "need", "should",
+    "monawada", "ganna", "ooni", "oni", "dan", "mage", "kade", "badu", "kiyanna",
+}
+
+
+def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> pd.DataFrame:
+    if rec_df.empty or not user_message:
+        return rec_df.iloc[0:0]
+
+    tokens = [
+        tok for tok in re.findall(r"[a-zA-Z0-9\u0D80-\u0DFF]{3,}", user_message.lower())
+        if tok not in _STOP_WORDS
+    ]
+    if not tokens:
+        return rec_df.iloc[0:0]
+
+    prod_lower = rec_df["product"].astype(str).str.lower()
+    sup_lower = (
+        rec_df["supplier"].astype(str).str.lower()
+        if "supplier" in rec_df.columns
+        else pd.Series("", index=rec_df.index)
+    )
+
+    mask = pd.Series(False, index=rec_df.index)
+    for tok in tokens[:8]:
+        mask |= prod_lower.str.contains(re.escape(tok), regex=True, na=False)
+        mask |= sup_lower.str.contains(re.escape(tok), regex=True, na=False)
+
+    return rec_df[mask].head(15)
 
 
 def _build_compact_inventory_context(
@@ -9,19 +48,22 @@ def _build_compact_inventory_context(
     forecast_days: int,
     safety_stock_pct: int,
     has_stock: bool,
+    user_message: str = "",
 ) -> str:
     total_items = len(rec_df)
     if total_items == 0:
         return "No inventory records available."
 
-    urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"]
-    over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"]
+    matched_df = _extract_query_matched_products(rec_df, user_message)
+    urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"].copy()
+    over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
     other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
 
+    # Always include user-mentioned products + urgent + overstock + top priority items
     compact_df = (
-        pd.concat([urgent_df, over_df, other_df], ignore_index=True)
+        pd.concat([matched_df, urgent_df, over_df, other_df], ignore_index=True)
         .drop_duplicates(subset=["product"])
-        .head(45)
+        .head(50)
     )
 
     has_supplier = bool(audit_report.get("has_supplier_data", False)) and ("supplier" in rec_df.columns)
@@ -33,34 +75,71 @@ def _build_compact_inventory_context(
     )
     perishable_count = int(rec_df["is_perishable"].sum()) if "is_perishable" in rec_df.columns else 0
 
+    # Pre-compute exact financial totals in Python to prevent LLM arithmetic mistakes
+    total_order_units = int(rec_df["order_qty"].sum())
+    total_order_cost = float(rec_df["est_order_cost_lkr"].sum())
+    urgent_total_cost = float(urgent_df["est_order_cost_lkr"].sum()) if not urgent_df.empty else 0.0
+    urgent_total_units = int(urgent_df["order_qty"].sum()) if not urgent_df.empty else 0
+
+    cost_col = "unit_cost" if has_unit_cost else "unit_price"
+    overstock_value = (
+        float((over_df["current_stock"] * over_df[cost_col]).sum())
+        if (not over_df.empty and cost_col in over_df.columns)
+        else 0.0
+    )
+
+    # Pre-compute running cumulative budget for urgent items sorted by lowest stock cover first
+    urgent_cum_map: dict[str, float] = {}
+    if not urgent_df.empty:
+        urgent_sorted = urgent_df.sort_values(
+            ["days_of_stock_left", "est_order_cost_lkr"], ascending=[True, False]
+        )
+        running_sum = 0.0
+        for _, ur in urgent_sorted.iterrows():
+            running_sum += float(ur["est_order_cost_lkr"])
+            urgent_cum_map[str(ur["product"])] = running_sum
+
     summary_lines = [
         f"Total products analyzed: {total_items}",
         f"Forecast horizon: {forecast_days} days | Safety stock buffer: {safety_stock_pct}%",
-        f"Urgent reorder items: {len(urgent_df)} | Overstocked items: {len(over_df)} | Perishable-capped items: {perishable_count}",
-        f"Total recommended order units: {int(rec_df['order_qty'].sum()):,}",
-        f"Total estimated order budget (LKR, based on wholesale unit cost): {rec_df['est_order_cost_lkr'].sum():,.0f}",
+        f"Urgent reorder items: {len(urgent_df)} (Total Urgent Units: {urgent_total_units:,} | Exact Urgent Cost: LKR {urgent_total_cost:,.0f})",
+        f"Overstocked items: {len(over_df)} (Exact Tied-up Capital: LKR {overstock_value:,.0f}) | Perishable-capped items: {perishable_count}",
+        f"All-items recommended order units: {total_order_units:,} | Exact Total Budget: LKR {total_order_cost:,.0f}",
         f"Sales data date range: {audit_report.get('date_range_start')} to {audit_report.get('date_range_end')}",
     ]
 
     if has_margin_diff:
         summary_lines.append(
-            "Pricing note: Wholesale UnitCost is derived from Selling Price minus the shop's Profit Margin %; EstCostLKR = OrderQty * UnitCost."
+            "Pricing note: Wholesale UnitCost = Selling Price minus Profit Margin %; EstCost = OrderQty * UnitCost."
         )
 
+    # Exact supplier-wise order totals
     if has_supplier:
-        suppliers = sorted(rec_df["supplier"].dropna().astype(str).unique().tolist())
-        summary_lines.append(f"Suppliers ({len(suppliers)}): {', '.join(suppliers[:20])}")
+        ord_df = rec_df[rec_df["order_qty"] > 0]
+        if not ord_df.empty:
+            sup_grp = (
+                ord_df.groupby("supplier", as_index=False)
+                .agg(items=("product", "count"), units=("order_qty", "sum"), cost=("est_order_cost_lkr", "sum"))
+                .sort_values("cost", ascending=False)
+                .head(15)
+            )
+            sup_parts = [
+                f"{r['supplier']} ({int(r['items'])} items, {int(r['units']):,} units, LKR {float(r['cost']):,.0f})"
+                for _, r in sup_grp.iterrows()
+            ]
+            summary_lines.append("Exact Supplier Order Totals: " + "; ".join(sup_parts))
 
     summary_lines.append("")
     summary_lines.append("Key Product Breakdown:")
 
     for _, r in compact_df.iterrows():
+        prod_name = str(r["product"])
         stk_str = str(int(r["current_stock"])) if has_stock else "N/A"
         cov_str = f"{r['days_of_stock_left']:.0f}d" if has_stock else "N/A"
         unit_cost = float(r.get("unit_cost", r.get("unit_price", 0.0)))
         unit_price = float(r.get("unit_price", unit_cost))
 
-        parts = [f"- {r['product']}"]
+        parts = [f"- {prod_name}"]
         if has_supplier:
             parts.append(f"Supplier: {r.get('supplier', 'Unassigned')}")
         parts.append(f"Status: {r['status_code']}")
@@ -74,6 +153,8 @@ def _build_compact_inventory_context(
             parts.append(f"UnitCost: {unit_cost:,.0f}")
 
         parts.append(f"EstCost: {r['est_order_cost_lkr']:,.0f}")
+        if prod_name in urgent_cum_map:
+            parts.append(f"CumUrgentCost: {urgent_cum_map[prod_name]:,.0f}")
         parts.append(f"Cover: {cov_str}")
 
         eff_days = int(r.get("effective_horizon_days", forecast_days))
@@ -84,20 +165,38 @@ def _build_compact_inventory_context(
 
     if total_items > len(compact_df):
         summary_lines.append(
-            f"... ({total_items - len(compact_df)} additional lower-priority items omitted for brevity)"
+            f"... ({total_items - len(compact_df)} additional lower-priority items omitted; mention any specific product name to inspect it)"
         )
 
     return "\n".join(summary_lines)
 
 
-def _discover_available_models(client: genai.Client) -> list[str]:
+def _get_client(api_key: str) -> genai.Client:
+    cache_key = api_key[-8:]
+    if cache_key in _CLIENT_CACHE:
+        return _CLIENT_CACHE[cache_key]
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=25_000),
+        )
+    except Exception:
+        client = genai.Client(api_key=api_key)
+    _CLIENT_CACHE[cache_key] = client
+    return client
+
+
+def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
+    if cache_key in _DISCOVERED_MODELS_CACHE:
+        return _DISCOVERED_MODELS_CACHE[cache_key]
+
+    # Full-quality fast Flash models first; flash-lite kept strictly as fallback
     preferred = [
         "gemini-3.8-flash",
+        "gemini-2.5-flash",
         "gemini-3.5-flash",
         "gemini-3-flash",
-        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
     ]
     discovered: list[str] = []
     try:
@@ -109,7 +208,10 @@ def _discover_available_models(client: genai.Client) -> list[str]:
                 continue
             if any(
                 skip in lower_n
-                for skip in ("embedding", "imagen", "veo", "tts", "audio", "robotics", "computer-use", "deep-research")
+                for skip in (
+                    "embedding", "imagen", "veo", "tts", "audio",
+                    "robotics", "computer-use", "deep-research", "thinking",
+                )
             ):
                 continue
             actions = (
@@ -127,18 +229,32 @@ def _discover_available_models(client: genai.Client) -> list[str]:
     for p in preferred:
         if p in discovered and p not in ordered:
             ordered.append(p)
-    flash_models = sorted(
+
+    # Prefer full stable flash models over lite/preview if new versions appear
+    stable_flash = sorted(
+        [
+            d for d in discovered
+            if "flash" in d.lower()
+            and "lite" not in d.lower()
+            and not any(tag in d.lower() for tag in ("preview", "exp", "latest"))
+            and d not in ordered
+        ],
+        reverse=True,
+    )
+    ordered.extend(stable_flash)
+
+    other_flash = sorted(
         [d for d in discovered if "flash" in d.lower() and d not in ordered],
         reverse=True,
     )
-    ordered.extend(flash_models)
-    for d in discovered:
-        if d not in ordered:
-            ordered.append(d)
-    for p in preferred:
-        if p not in ordered:
-            ordered.append(p)
-    return ordered[:6]
+    ordered.extend(other_flash)
+
+    if not ordered:
+        ordered = preferred[:3]
+
+    final_list = ordered[:4]
+    _DISCOVERED_MODELS_CACHE[cache_key] = final_list
+    return final_list
 
 
 def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
@@ -160,9 +276,48 @@ def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
         )
 
     return (
-        f"AI සහායක සම්බන්ධ වීමේ දෝෂයකි: {err}"
+        "AI සහායක සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
         if is_si
-        else f"Assistant connection error: {err}"
+        else "Temporary connection issue with the AI assistant. Please try again in a moment."
+    )
+
+
+def _generate_with_safe_config(
+    client: genai.Client,
+    model_name: str,
+    contents: list,
+    system_instruction: str,
+):
+    base_kwargs = {
+        "system_instruction": system_instruction,
+        "temperature": 0.2,
+        "max_output_tokens": 8192,
+    }
+
+    # Cap thinking tokens lightly on 2.5-flash so math/Sinhala stay accurate without long delays
+    use_light_thinking = (
+        hasattr(types, "ThinkingConfig")
+        and "2.5-flash" in model_name.lower()
+        and "lite" not in model_name.lower()
+    )
+
+    if use_light_thinking:
+        try:
+            kwargs_with_think = dict(base_kwargs)
+            kwargs_with_think["thinking_config"] = types.ThinkingConfig(thinking_budget=256)
+            return client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(**kwargs_with_think),
+            )
+        except Exception as e:
+            if "thinking" not in str(e).lower():
+                raise
+
+    return client.models.generate_content(
+        model=model_name,
+        contents=contents,
+        config=types.GenerateContentConfig(**base_kwargs),
     )
 
 
@@ -177,7 +332,8 @@ def ask_inventory_assistant(
     has_stock: bool = True,
     reply_language: str = "English",
 ) -> str:
-    if not api_key or not api_key.strip():
+    clean_key = (api_key or "").strip()
+    if not clean_key:
         return (
             "GEMINI_API_KEY සකසා නොමැත. Streamlit Cloud Secrets හෝ .streamlit/secrets.toml වෙත API key එක එක් කරන්න."
             if reply_language == "සිංහල"
@@ -185,7 +341,12 @@ def ask_inventory_assistant(
         )
 
     inventory_context = _build_compact_inventory_context(
-        rec_df, audit_report, forecast_days, safety_stock_pct, has_stock
+        rec_df,
+        audit_report,
+        forecast_days,
+        safety_stock_pct,
+        has_stock,
+        user_message=user_message,
     )
 
     if reply_language == "සිංහල":
@@ -204,10 +365,11 @@ def ask_inventory_assistant(
     system_instruction = (
         "You are StockPulse AI, an inventory and purchasing advisor for a Sri Lankan retail shop. "
         "Base all numbers, stock levels, order quantities, suppliers, and LKR budgets strictly on the provided shop data. "
+        "Rely on the pre-computed Exact Totals, Supplier Order Totals, and CumUrgentCost values whenever available so all arithmetic is 100% exact. "
         "Use UnitCost (wholesale cost) for purchase order budgets; mention SellPrice only if asked about retail price or margins. "
         "When PerishableCap is listed for an item, note that its order quantity is intentionally capped to avoid spoilage. "
         "When supplier names are available, group or filter purchase orders by supplier if requested. "
-        "Do not invent products, suppliers, or prices. Keep answers practical, structured with bullet points, and concise (200 to 320 words). "
+        "Do not invent products, suppliers, or prices. Keep answers practical, structured with bullet points, and clear. "
         f"{lang_instruction}\n\n"
         f"CURRENT SHOP INVENTORY DATA:\n{inventory_context}"
     )
@@ -218,25 +380,31 @@ def ask_inventory_assistant(
         contents.append(types.Content(role=hist_role, parts=[types.Part.from_text(text=msg["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
-    client = genai.Client(api_key=api_key.strip())
-    models_to_try = _discover_available_models(client)
+    client = _get_client(clean_key)
+    cache_key = clean_key[-8:]
+    base_models = _discover_available_models(client, cache_key)
+
+    models_to_try = list(base_models)
+    cached_winner = _WORKING_MODEL_CACHE.get(cache_key)
+    if cached_winner:
+        models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
     last_err = None
     for model_name in models_to_try:
         try:
-            response = client.models.generate_content(
-                model=model_name,
+            response = _generate_with_safe_config(
+                client=client,
+                model_name=model_name,
                 contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.3,
-                    max_output_tokens=8192,
-                ),
+                system_instruction=system_instruction,
             )
             if response and response.text:
+                _WORKING_MODEL_CACHE[cache_key] = model_name
                 return response.text.strip()
         except Exception as e:
             last_err = e
+            if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                _WORKING_MODEL_CACHE.pop(cache_key, None)
             continue
 
     return _format_friendly_error(last_err, reply_language)
