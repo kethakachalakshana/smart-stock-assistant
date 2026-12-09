@@ -4,7 +4,7 @@ import pandas as pd
 from google import genai
 from google.genai import types
 
-# Cache only model names (never cache HTTP clients so sockets don't go stale across reruns)
+# Cache discovered models (only when discovery succeeds) and the last working model
 _DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
 _WORKING_MODEL_CACHE: dict[str, str] = {}
 
@@ -23,7 +23,7 @@ def _run_with_timeout(fn, timeout_sec: float):
         return future.result(timeout=timeout_sec)
     except FuturesTimeoutError as exc:
         future.cancel()
-        raise TimeoutError(f"AI request timed out after {timeout_sec}s") from exc
+        raise TimeoutError(f"Timed out after {int(timeout_sec)}s") from exc
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -179,47 +179,33 @@ def _build_compact_inventory_context(
     return "\n".join(summary_lines)
 
 
-def _create_client(api_key: str) -> genai.Client:
-    try:
-        if hasattr(types, "HttpRetryOptions"):
-            opts = types.HttpOptions(
-                timeout=20_000,
-                retry_options=types.HttpRetryOptions(attempts=1),
-            )
-        else:
-            opts = types.HttpOptions(timeout=20_000)
-        return genai.Client(api_key=api_key, http_options=opts)
-    except Exception:
-        return genai.Client(api_key=api_key)
-
-
 def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
     if cache_key in _DISCOVERED_MODELS_CACHE:
         return _DISCOVERED_MODELS_CACHE[cache_key]
 
     preferred = [
-        "gemini-3.8-flash",
         "gemini-2.5-flash",
-        "gemini-3.5-flash",
         "gemini-3-flash",
+        "gemini-3.5-flash",
+        "gemini-3.8-flash",
         "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
     ]
+    skip_keywords = (
+        "embedding", "imagen", "image", "veo", "tts", "audio", "live",
+        "robotics", "computer-use", "deep-research", "thinking", "aqa", "gemma",
+    )
+
     discovered: list[str] = []
     try:
-        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=8.0)
+        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=12.0)
         for m in raw_models:
             name = getattr(m, "name", "") or ""
             short_name = name.replace("models/", "").strip()
             lower_n = short_name.lower()
             if not short_name or "gemini" not in lower_n:
                 continue
-            if any(
-                skip in lower_n
-                for skip in (
-                    "embedding", "imagen", "veo", "tts", "audio",
-                    "robotics", "computer-use", "deep-research", "thinking",
-                )
-            ):
+            if any(skip in lower_n for skip in skip_keywords):
                 continue
             actions = (
                 getattr(m, "supported_actions", None)
@@ -237,6 +223,7 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
         if p in discovered and p not in ordered:
             ordered.append(p)
 
+    # Stable full flash models first, then other flash models, then remaining text models
     stable_flash = sorted(
         [
             d for d in discovered
@@ -255,15 +242,24 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
     )
     ordered.extend(other_flash)
 
-    if not ordered:
-        ordered = preferred[:3]
+    for d in sorted(discovered, reverse=True):
+        if d not in ordered:
+            ordered.append(d)
 
-    final_list = ordered[:3]
-    _DISCOVERED_MODELS_CACHE[cache_key] = final_list
-    return final_list
+    if ordered:
+        final_list = ordered[:6]
+        _DISCOVERED_MODELS_CACHE[cache_key] = final_list
+        return final_list
+
+    # Do not cache fallback if list() failed so the next turn retries discovery
+    return preferred[:5]
 
 
-def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
+def _format_friendly_error(
+    err: Exception | None,
+    reply_language: str,
+    last_model: str = "",
+) -> str:
     err_txt = str(err or "").lower()
     is_si = reply_language == "සිංහල"
 
@@ -288,54 +284,12 @@ def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
             else "The configured GEMINI_API_KEY is invalid or lacks permission. Please check your Streamlit Secrets."
         )
 
+    short_detail = str(err or "Unknown error").replace("\n", " ")[:140]
+    tag = f" ({last_model}: {short_detail})" if last_model else f" ({short_detail})"
     return (
-        "AI සහායක සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
+        f"AI සහායක සමඟ සම්බන්ධ වීමේ දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න.{tag}"
         if is_si
-        else "Temporary connection issue with the AI assistant. Please try again in a moment."
-    )
-
-
-def _generate_with_safe_config(
-    client: genai.Client,
-    model_name: str,
-    contents: list,
-    system_instruction: str,
-):
-    base_kwargs = {
-        "system_instruction": system_instruction,
-        "temperature": 0.2,
-        "max_output_tokens": 8192,
-    }
-
-    use_light_thinking = (
-        hasattr(types, "ThinkingConfig")
-        and "2.5-flash" in model_name.lower()
-        and "lite" not in model_name.lower()
-    )
-
-    if use_light_thinking:
-        try:
-            kwargs_with_think = dict(base_kwargs)
-            kwargs_with_think["thinking_config"] = types.ThinkingConfig(thinking_budget=256)
-            return _run_with_timeout(
-                lambda: client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=types.GenerateContentConfig(**kwargs_with_think),
-                ),
-                timeout_sec=22.0,
-            )
-        except Exception as e:
-            if "thinking" not in str(e).lower():
-                raise
-
-    return _run_with_timeout(
-        lambda: client.models.generate_content(
-            model=model_name,
-            contents=contents,
-            config=types.GenerateContentConfig(**base_kwargs),
-        ),
-        timeout_sec=22.0,
+        else f"Temporary connection issue with the AI assistant. Please try again in a moment.{tag}"
     )
 
 
@@ -400,7 +354,7 @@ def ask_inventory_assistant(
         contents.append(types.Content(role=hist_role, parts=[types.Part.from_text(text=msg["content"])]))
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
-    client = _create_client(clean_key)
+    client = genai.Client(api_key=clean_key)
     cache_key = clean_key[-8:]
     base_models = _discover_available_models(client, cache_key)
 
@@ -409,15 +363,22 @@ def ask_inventory_assistant(
     if cached_winner:
         models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
-    # Try at most 2 models per turn so UI stays responsive
     last_err = None
-    for model_name in models_to_try[:2]:
+    last_model = ""
+    for model_name in models_to_try[:5]:
+        last_model = model_name
         try:
-            response = _generate_with_safe_config(
-                client=client,
-                model_name=model_name,
-                contents=contents,
-                system_instruction=system_instruction,
+            response = _run_with_timeout(
+                lambda m=model_name: client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.2,
+                        max_output_tokens=8192,
+                    ),
+                ),
+                timeout_sec=25.0,
             )
             if response and response.text:
                 _WORKING_MODEL_CACHE[cache_key] = model_name
@@ -428,4 +389,4 @@ def ask_inventory_assistant(
                 _WORKING_MODEL_CACHE.pop(cache_key, None)
             continue
 
-    return _format_friendly_error(last_err, reply_language)
+    return _format_friendly_error(last_err, reply_language, last_model=last_model)
