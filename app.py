@@ -407,6 +407,8 @@ TEXT = {
         "safety_stock": "Safety stock buffer (%)",
         "lead_time": "Supplier lead time (days)",
         "pack_size": "Order pack / case size",
+        "remove_dups": "Remove duplicate rows",
+        "remove_dups_help": "Turn off if your POS exports individual customer bills without timestamps or invoice IDs.",
         "eval_acc": "Show forecast error (WAPE)",
         "kpi_urgent": "Urgent Reorders",
         "kpi_units": "Total Order Qty",
@@ -420,6 +422,7 @@ TEXT = {
         "badge_lkr": "LKR est.",
         "list_title": "Inventory Queue",
         "list_hint": "Select any product row to inspect its forecast & simulate demand",
+        "partial_catalog_note": "Showing top {shown} of {total:,} products by sales volume. Change 'Products to analyze' in Upload & Settings to view all.",
         "wa_po_title": "WhatsApp Supplier PO (1-Click Copy)",
         "insp_title": "Product Inspector & Simulator",
         "mini_demand": "{d}d Demand",
@@ -490,6 +493,8 @@ TEXT = {
         "safety_stock": "ආරක්ෂිත තොගය (%)",
         "lead_time": "බඩු ලැබීමට ගතවන දින (Lead Time)",
         "pack_size": "ඇණවුම් පැකට් / පෙට්ටි ප්‍රමාණය",
+        "remove_dups": "අනුපිටපත් (Duplicates) ඉවත් කරන්න",
+        "remove_dups_help": "වෙලාව හෝ බිල් අංකය නැති POS බිල්පත් file එකක් නම් මෙය Off කරන්න.",
         "eval_acc": "නිරවද්‍යතාවය (WAPE) පෙන්වන්න",
         "kpi_urgent": "වහාම ඇණවුම් කළ යුතු",
         "kpi_units": "මුළු ඇණවුම් ඒකක",
@@ -503,6 +508,7 @@ TEXT = {
         "badge_lkr": "රු. ඇස්තමේන්තුව",
         "list_title": "තොග ක්‍රියාමාර්ග ලැයිස්තුව",
         "list_hint": "අනාවැකිය බැලීමට පහළ ඕනෑම භාණ්ඩයක් click කරන්න",
+        "partial_catalog_note": "මුළු භාණ්ඩ {total:,}න් වැඩියෙන්ම විකිණෙන භාණ්ඩ {shown}ක් පෙන්වයි. සියල්ල බැලීමට 'File Upload සහ සැකසුම්' තුළින් වෙනස් කරන්න.",
         "wa_po_title": "Supplier ට යවන WhatsApp ඇණවුම (Copy කරගන්න)",
         "insp_title": "භාණ්ඩ විස්තර සහ Simulator",
         "mini_demand": "දින {d} ඉල්ලුම",
@@ -628,9 +634,13 @@ def run_cached_pipeline(
     top_n_products: int | None,
     forecast_days: int,
     evaluate_accuracy: bool,
+    remove_duplicates: bool = True,
 ):
     daily_df, meta_df, audit_report = clean_sales_data(
-        raw_df, column_map=column_map, top_n_products=top_n_products
+        raw_df,
+        column_map=column_map,
+        top_n_products=top_n_products,
+        remove_duplicates=remove_duplicates,
     )
     forecasts = forecast_all_products(
         daily_df,
@@ -806,17 +816,17 @@ with top_actions:
                 use_container_width=True,
             )
             st.divider()
-            top_n_choice = st.selectbox(t["top_n_label"], [15, 25, 50, 100, "All"], index=1)
+            top_n_choice = st.selectbox(t["top_n_label"], [15, 25, 50, 100, "All"], index=2)
             top_n_products = None if isinstance(top_n_choice, str) else int(top_n_choice)
             forecast_days = st.select_slider(t["forecast_days"], options=[30, 60, 90], value=30)
             safety_stock_pct = st.slider(t["safety_stock"], min_value=0, max_value=40, value=15, step=5)
             lead_time_days = st.slider(t["lead_time"], min_value=0, max_value=14, value=3, step=1)
             pack_size = st.selectbox(t["pack_size"], [1, 5, 10, 12, 24], index=0)
+            remove_duplicates = st.toggle(t["remove_dups"], value=True, help=t["remove_dups_help"])
             evaluate_accuracy = st.toggle(t["eval_acc"], value=False)
 
             col_map_placeholder = st.container()
 
-# Persist uploaded file across reruns and support appending new daily files
 if uploaded_file is not None:
     sig = f"{uploaded_file.name}:{uploaded_file.size}"
     if sig != st.session_state.last_uploaded_sig:
@@ -914,7 +924,7 @@ try:
     spinner_msg = "Updating demand projections..." if lang_choice == "English" else "ඉල්ලුම් අනාවැකි යාවත්කාලීන වෙමින්..."
     with st.spinner(spinner_msg):
         daily_df, meta_df, audit_report, forecasts = run_cached_pipeline(
-            raw_df, column_map, top_n_products, forecast_days, evaluate_accuracy
+            raw_df, column_map, top_n_products, forecast_days, evaluate_accuracy, remove_duplicates
         )
     has_stock = audit_report["has_stock_data"]
     rec_df = generate_recommendations(
@@ -982,6 +992,14 @@ if st.session_state.active_view == "workbench":
                         type="primary",
                         use_container_width=True,
                     )
+
+            if audit_report["total_unique_products"] > audit_report["unique_products"]:
+                st.caption(
+                    t["partial_catalog_note"].format(
+                        shown=audit_report["unique_products"],
+                        total=audit_report["total_unique_products"],
+                    )
+                )
 
             st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
 

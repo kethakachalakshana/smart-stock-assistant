@@ -18,10 +18,22 @@ def _normalize_product_name(val: str) -> str:
     return cleaned.title()
 
 
+def _clean_numeric_series(series: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.to_numeric(series, errors="coerce")
+    cleaned = (
+        series.astype(str)
+        .str.replace(r"(?i)\b(rs\.?|lkr|usd)\s*", "", regex=True)
+        .str.replace(r"[$€£,\s]", "", regex=True)
+    )
+    return pd.to_numeric(cleaned, errors="coerce")
+
+
 def clean_sales_data(
     raw_df: pd.DataFrame,
     column_map: dict,
     top_n_products: int | None = None,
+    remove_duplicates: bool = True,
 ):
     df = raw_df.copy()
     original_rows = len(df)
@@ -41,18 +53,21 @@ def clean_sales_data(
     df = df[keep_cols].copy()
     df = df.dropna(subset=[date_col, prod_col, qty_col])
 
-    # Remove exact duplicate rows
-    before_dup = len(df)
-    df = df.drop_duplicates()
-    duplicates_removed = before_dup - len(df)
+    if remove_duplicates:
+        before_dup = len(df)
+        df = df.drop_duplicates()
+        duplicates_removed = before_dup - len(df)
+    else:
+        duplicates_removed = 0
 
-    # Parse dates and remove invalid rows
-    df["ds"] = pd.to_datetime(df[date_col], errors="coerce").dt.normalize()
-    invalid_dates_removed = int(df["ds"].isna().sum())
-    df = df.dropna(subset=["ds"])
+    # Parse full timestamps first so intraday latest stock order is preserved
+    df["_ts"] = pd.to_datetime(df[date_col], errors="coerce")
+    invalid_dates_removed = int(df["_ts"].isna().sum())
+    df = df.dropna(subset=["_ts"]).copy()
+    df["ds"] = df["_ts"].dt.normalize()
 
-    # Clean numeric quantities
-    df["y"] = pd.to_numeric(df[qty_col], errors="coerce")
+    # Parse numeric quantities (handles commas/spaces cleanly)
+    df["y"] = _clean_numeric_series(df[qty_col])
     invalid_qty_mask = df["y"].isna() | (df["y"] < 0)
     invalid_qty_removed = int(invalid_qty_mask.sum())
     df = df[~invalid_qty_mask].copy()
@@ -64,12 +79,12 @@ def clean_sales_data(
     norm_unique = df["product"].nunique()
     merged_name_variants = max(0, raw_unique - norm_unique)
 
-    # Sort chronologically so the latest stock and unit price are preserved
-    df = df.sort_values("ds").reset_index(drop=True)
+    # Stable chronological sort using full timestamps
+    df = df.sort_values("_ts", kind="mergesort").reset_index(drop=True)
 
     has_stock_data = bool(stock_col and stock_col in df.columns)
     if has_stock_data:
-        df["_stock"] = pd.to_numeric(df[stock_col], errors="coerce")
+        df["_stock"] = _clean_numeric_series(df[stock_col])
         latest_stock = (
             df.dropna(subset=["_stock"])
             .groupby("product")["_stock"]
@@ -80,7 +95,7 @@ def clean_sales_data(
         latest_stock = pd.Series(dtype=float)
 
     if price_col and price_col in df.columns:
-        df["_price"] = pd.to_numeric(df[price_col], errors="coerce")
+        df["_price"] = _clean_numeric_series(df[price_col])
         latest_price = (
             df.dropna(subset=["_price"])
             .groupby("product")["_price"]
