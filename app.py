@@ -25,6 +25,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+# Unlock mobile viewport two-finger pinch-to-zoom
 components.html(
     """
     <script>
@@ -131,27 +132,6 @@ section[data-testid="stSidebar"] {
     -webkit-text-fill-color: transparent;
     letter-spacing: -0.03em;
     line-height: 1.15;
-}
-.source-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.36rem;
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: #34D399;
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(52, 211, 153, 0.35);
-    padding: 0.16rem 0.6rem;
-    border-radius: 999px;
-    box-shadow: 0 0 12px rgba(16, 185, 129, 0.15);
-}
-.source-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #10B981;
-    box-shadow: 0 0 8px #10B981;
-    display: inline-block;
 }
 .brand-subtitle {
     font-size: 0.8rem;
@@ -411,7 +391,6 @@ button[kind="secondary"]:hover {
 .nsewdrag {
     pointer-events: none !important;
 }
-
 </style>
 """,
     unsafe_allow_html=True,
@@ -676,15 +655,9 @@ def build_stock_vs_demand_chart(rec_df: pd.DataFrame, forecast_days: int, lang: 
     fig.update_layout(
         barmode="group",
         dragmode=False,
-        title=dict(
-            text=("Stock vs. Projected Demand" if has_stock else f"Projected Demand ({forecast_days}d)")
-            if lang == "English"
-            else ("දැනට තොගය සහ අපේක්ෂිත ඉල්ලුම" if has_stock else f"දින {forecast_days} අපේක්ෂිත ඉල්ලුම"),
-            font=dict(size=14, color="#F9FAFB"),
-        ),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#9CA3AF", size=12), height=410,
-        margin=dict(l=12, r=16, t=48, b=20),
+        font=dict(color="#9CA3AF", size=12), height=390,
+        margin=dict(l=12, r=16, t=36, b=20),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(color="#D1D5DB")),
         xaxis=dict(gridcolor="rgba(55,65,81,0.45)", zerolinecolor="#374151", fixedrange=True),
         yaxis=dict(fixedrange=True),
@@ -709,13 +682,9 @@ def build_budget_donut_chart(rec_df: pd.DataFrame, lang: str) -> go.Figure:
         ))
     fig.update_layout(
         dragmode=False,
-        title=dict(
-            text="Order Budget Share" if lang == "English" else "ඇණවුම් වියදම් බෙදීම",
-            font=dict(size=14, color="#F9FAFB"),
-        ),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#9CA3AF", size=12), height=410,
-        margin=dict(l=16, r=16, t=48, b=24),
+        font=dict(color="#9CA3AF", size=12), height=390,
+        margin=dict(l=16, r=16, t=20, b=24),
         legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5, font=dict(color="#D1D5DB")),
     )
     return fig
@@ -764,9 +733,7 @@ with top_actions:
 
 # Load raw data
 raw_df = None
-source_label = "Sample Shop" if lang_choice == "English" else "නියැදි කඩේ දත්ත"
 if uploaded_file is not None:
-    source_label = uploaded_file.name
     try:
         raw_df = load_cached_file(uploaded_file.getvalue(), uploaded_file.name)
     except Exception as e:
@@ -1034,6 +1001,12 @@ elif st.session_state.active_view == "analytics":
     c1, c2 = st.columns([1.35, 1], gap="medium")
     with c1:
         with st.container(border=True):
+            chart_title = (
+                ("Stock vs. Projected Demand" if has_stock else f"Projected Demand ({forecast_days}d)")
+                if lang_choice == "English"
+                else ("දැනට තොගය සහ අපේක්ෂිත ඉල්ලුම" if has_stock else f"දින {forecast_days} අපේක්ෂිත ඉල්ලුම")
+            )
+            st.markdown(f'<div class="pane-title" style="margin-bottom:0.4rem;">{chart_title}</div>', unsafe_allow_html=True)
             st.plotly_chart(
                 build_stock_vs_demand_chart(rec_df, forecast_days, lang_choice, has_stock),
                 use_container_width=True,
@@ -1041,6 +1014,8 @@ elif st.session_state.active_view == "analytics":
             )
     with c2:
         with st.container(border=True):
+            donut_title = "Order Budget Share" if lang_choice == "English" else "ඇණවුම් වියදම් බෙදීම"
+            st.markdown(f'<div class="pane-title" style="margin-bottom:0.4rem;">{donut_title}</div>', unsafe_allow_html=True)
             st.plotly_chart(
                 build_budget_donut_chart(rec_df, lang_choice),
                 use_container_width=True,
