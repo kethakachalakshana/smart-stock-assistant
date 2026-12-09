@@ -11,35 +11,82 @@ def _build_compact_inventory_context(
     has_stock: bool,
 ) -> str:
     total_items = len(rec_df)
+    if total_items == 0:
+        return "No inventory records available."
+
     urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"]
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"]
     other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
 
-    # Cap total rows sent to LLM so large catalogs never exceed token limits
-    compact_df = pd.concat([urgent_df, over_df, other_df], ignore_index=True).drop_duplicates(subset=["product"]).head(45)
+    # Cap rows sent to the model so large catalogs stay within token limits
+    compact_df = (
+        pd.concat([urgent_df, over_df, other_df], ignore_index=True)
+        .drop_duplicates(subset=["product"])
+        .head(45)
+    )
+
+    has_supplier = bool(audit_report.get("has_supplier_data", False)) and ("supplier" in rec_df.columns)
+    has_unit_cost = "unit_cost" in rec_df.columns
+    has_margin_diff = (
+        has_unit_cost
+        and ("unit_price" in rec_df.columns)
+        and bool((rec_df["unit_price"] - rec_df["unit_cost"]).abs().gt(0.01).any())
+    )
+    perishable_count = int(rec_df["is_perishable"].sum()) if "is_perishable" in rec_df.columns else 0
 
     summary_lines = [
         f"Total products analyzed: {total_items}",
         f"Forecast horizon: {forecast_days} days | Safety stock buffer: {safety_stock_pct}%",
-        f"Urgent reorder items: {len(urgent_df)} | Overstocked items: {len(over_df)}",
+        f"Urgent reorder items: {len(urgent_df)} | Overstocked items: {len(over_df)} | Perishable-capped items: {perishable_count}",
         f"Total recommended order units: {int(rec_df['order_qty'].sum()):,}",
-        f"Total estimated order budget (LKR): {rec_df['est_order_cost_lkr'].sum():,.0f}",
+        f"Total estimated order budget (LKR, based on wholesale unit cost): {rec_df['est_order_cost_lkr'].sum():,.0f}",
         f"Sales data date range: {audit_report.get('date_range_start')} to {audit_report.get('date_range_end')}",
-        "",
-        "Key Product Breakdown (Product | Status | Stock | ForecastDemand | OrderQty | UnitPriceLKR | EstCostLKR | CoverDays):",
     ]
+
+    if has_margin_diff:
+        summary_lines.append(
+            "Pricing note: Wholesale UnitCost is derived from Selling Price minus the shop's Profit Margin %; EstCostLKR = OrderQty * UnitCost."
+        )
+
+    if has_supplier:
+        suppliers = sorted(rec_df["supplier"].dropna().astype(str).unique().tolist())
+        summary_lines.append(f"Suppliers ({len(suppliers)}): {', '.join(suppliers[:20])}")
+
+    summary_lines.append("")
+    summary_lines.append("Key Product Breakdown:")
 
     for _, r in compact_df.iterrows():
         stk_str = str(int(r["current_stock"])) if has_stock else "N/A"
         cov_str = f"{r['days_of_stock_left']:.0f}d" if has_stock else "N/A"
-        summary_lines.append(
-            f"- {r['product']} | {r['status_code']} | Stock: {stk_str} | "
-            f"Demand: {int(r['predicted_sales'])} | Order: {int(r['order_qty'])} | "
-            f"Price: {r['unit_price']:,.0f} | Cost: {r['est_order_cost_lkr']:,.0f} | Cover: {cov_str}"
-        )
+        unit_cost = float(r.get("unit_cost", r.get("unit_price", 0.0)))
+        unit_price = float(r.get("unit_price", unit_cost))
+
+        parts = [f"- {r['product']}"]
+        if has_supplier:
+            parts.append(f"Supplier: {r.get('supplier', 'Unassigned')}")
+        parts.append(f"Status: {r['status_code']}")
+        parts.append(f"Stock: {stk_str}")
+        parts.append(f"Demand({forecast_days}d): {int(r['predicted_sales'])}")
+        parts.append(f"Order: {int(r['order_qty'])}")
+
+        if has_margin_diff:
+            parts.append(f"UnitCost: {unit_cost:,.0f} (SellPrice: {unit_price:,.0f})")
+        else:
+            parts.append(f"UnitCost: {unit_cost:,.0f}")
+
+        parts.append(f"EstCost: {r['est_order_cost_lkr']:,.0f}")
+        parts.append(f"Cover: {cov_str}")
+
+        eff_days = int(r.get("effective_horizon_days", forecast_days))
+        if bool(r.get("is_perishable", False)) and eff_days < forecast_days:
+            parts.append(f"PerishableCap: {eff_days}d")
+
+        summary_lines.append(" | ".join(parts))
 
     if total_items > len(compact_df):
-        summary_lines.append(f"... ({total_items - len(compact_df)} additional lower-priority items omitted for brevity)")
+        summary_lines.append(
+            f"... ({total_items - len(compact_df)} additional lower-priority items omitted for brevity)"
+        )
 
     return "\n".join(summary_lines)
 
@@ -69,7 +116,7 @@ def ask_inventory_assistant(
     if reply_language == "සිංහල":
         lang_instruction = (
             "Respond strictly in clear, natural Sri Lankan Sinhala (සිංහල Unicode). "
-            "Keep product names and LKR numbers accurate."
+            "Keep product names, supplier names, and LKR numbers accurate."
         )
     elif reply_language == "English":
         lang_instruction = "Respond strictly in clear, professional English."
@@ -81,8 +128,11 @@ def ask_inventory_assistant(
 
     system_instruction = (
         "You are StockPulse AI, an inventory and purchasing advisor for a Sri Lankan retail shop. "
-        "Base all numbers, stock levels, order quantities, and LKR budgets strictly on the provided shop data. "
-        "Do not invent products or prices. Keep answers practical, structured with bullet points, and concise (200 to 320 words). "
+        "Base all numbers, stock levels, order quantities, suppliers, and LKR budgets strictly on the provided shop data. "
+        "Use UnitCost (wholesale cost) for purchase order budgets; mention SellPrice only if asked about retail price or margins. "
+        "When PerishableCap is listed for an item, note that its order quantity is intentionally capped to avoid spoilage. "
+        "When supplier names are available, group or filter purchase orders by supplier if requested. "
+        "Do not invent products, suppliers, or prices. Keep answers practical, structured with bullet points, and concise (200 to 320 words). "
         f"{lang_instruction}\n\n"
         f"CURRENT SHOP INVENTORY DATA:\n{inventory_context}"
     )
