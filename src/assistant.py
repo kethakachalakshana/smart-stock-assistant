@@ -18,7 +18,6 @@ def _build_compact_inventory_context(
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"]
     other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
 
-    # Cap rows sent to the model so large catalogs stay within token limits
     compact_df = (
         pd.concat([urgent_df, over_df, other_df], ignore_index=True)
         .drop_duplicates(subset=["product"])
@@ -91,6 +90,57 @@ def _build_compact_inventory_context(
     return "\n".join(summary_lines)
 
 
+def _discover_available_models(client: genai.Client) -> list[str]:
+    preferred = [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3-flash",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+    ]
+    discovered: list[str] = []
+    try:
+        for m in client.models.list():
+            name = getattr(m, "name", "") or ""
+            short_name = name.replace("models/", "").strip()
+            lower_n = short_name.lower()
+            if not short_name or "gemini" not in lower_n:
+                continue
+            if any(
+                skip in lower_n
+                for skip in ("embedding", "imagen", "veo", "tts", "audio", "robotics", "computer-use", "deep-research")
+            ):
+                continue
+            actions = (
+                getattr(m, "supported_actions", None)
+                or getattr(m, "supported_generation_methods", None)
+                or []
+            )
+            if actions and "generateContent" not in actions:
+                continue
+            discovered.append(short_name)
+    except Exception:
+        pass
+
+    ordered: list[str] = []
+    for p in preferred:
+        if p in discovered and p not in ordered:
+            ordered.append(p)
+    flash_models = sorted(
+        [d for d in discovered if "flash" in d.lower() and d not in ordered],
+        reverse=True,
+    )
+    ordered.extend(flash_models)
+    for d in discovered:
+        if d not in ordered:
+            ordered.append(d)
+    for p in preferred:
+        if p not in ordered:
+            ordered.append(p)
+    return ordered[:6]
+
+
 def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
     err_txt = str(err or "").lower()
     is_si = reply_language == "සිංහල"
@@ -109,17 +159,10 @@ def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
             else "The configured GEMINI_API_KEY is invalid or lacks permission. Please check your Streamlit Secrets."
         )
 
-    if "404" in err_txt or "not_found" in err_txt:
-        return (
-            "AI model එක යාවත්කාලීන කිරීමක් අවශ්‍යයි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
-            if is_si
-            else "The configured AI model is unavailable. Please update the model version and try again."
-        )
-
     return (
-        "AI සහායක සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
+        f"AI සහායක සම්බන්ධ වීමේ දෝෂයකි: {err}"
         if is_si
-        else "Temporary connection issue with the AI assistant. Please try again in a moment."
+        else f"Assistant connection error: {err}"
     )
 
 
@@ -173,10 +216,10 @@ def ask_inventory_assistant(
     for msg in chat_history[-6:]:
         role = "user" if msg["role"] == "user" else "model"
         contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
+    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=user_message)]))
 
     client = genai.Client(api_key=api_key.strip())
-    models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models_to_try = _discover_available_models(client)
 
     last_err = None
     for model_name in models_to_try:
