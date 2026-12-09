@@ -90,6 +90,13 @@ section[data-testid="stSidebar"] {
     display: none !important;
 }
 
+/* Hide Streamlit's built-in CSV-only download icon on dataframe toolbars */
+[data-testid="stElementToolbarButton"]:has(button[aria-label="Download as CSV"]),
+[data-testid="stElementToolbarButton"] button[aria-label="Download as CSV"],
+[data-testid="stElementToolbar"] button[title="Download as CSV"] {
+    display: none !important;
+}
+
 .block-container {
     padding-top: 2.6rem !important;
     padding-bottom: 2.5rem !important;
@@ -390,6 +397,7 @@ TEXT = {
         "nav_assistant": "Ask Assistant",
         "settings_btn": "Upload & Settings",
         "export_btn": "Export PO",
+        "export_table_btn": "Export",
         "upload_label": "Upload sales file (.xlsx, .csv)",
         "append_mode": "Append to existing uploaded data",
         "clear_uploaded": "Clear saved upload",
@@ -476,6 +484,7 @@ TEXT = {
         "nav_assistant": "AI සහායක",
         "settings_btn": "File Upload සහ සැකසුම්",
         "export_btn": "ඇණවුම බාගන්න",
+        "export_table_btn": "බාගන්න",
         "upload_label": "විකුණුම් file එක (.xlsx, .csv)",
         "append_mode": "පෙර දැමූ දත්තවලට අලුත් file එක එකතු කරන්න",
         "clear_uploaded": "Saved දත්ත මකන්න",
@@ -584,7 +593,7 @@ def _guess_optional_index(columns: list[str], keywords: list[str]) -> int:
     return 0
 
 
-def _prepare_export_df(po_df: pd.DataFrame, lang: str, forecast_days: int) -> pd.DataFrame:
+def _prepare_export_df(df: pd.DataFrame, lang: str, forecast_days: int) -> pd.DataFrame:
     action_col = "action_en" if lang == "English" else "action_si"
     reason_col = "reason_en" if lang == "English" else "reason_si"
     rename_map = (
@@ -610,10 +619,10 @@ def _prepare_export_df(po_df: pd.DataFrame, lang: str, forecast_days: int) -> pd
             reason_col: "විස්තරය",
         }
     )
-    export_df = po_df.copy()
+    export_df = df.copy()
     if action_col in export_df.columns:
         export_df[action_col] = export_df[action_col].apply(_strip_leading_emoji)
-    return export_df.rename(columns=rename_map)
+    return export_df.rename(columns={k: v for k, v in rename_map.items() if k in export_df.columns})
 
 
 def _df_to_excel_bytes(df: pd.DataFrame, sheet_name: str = "Sheet1") -> bytes:
@@ -631,36 +640,22 @@ def _df_to_csv_bytes(df: pd.DataFrame) -> bytes:
     return df.to_csv(index=False).encode("utf-8-sig")
 
 
-def _df_to_pdf_bytes(po_df: pd.DataFrame, lang: str, forecast_days: int) -> bytes | None:
+@st.cache_data(show_spinner=False)
+def _render_table_pdf_bytes(df: pd.DataFrame, title: str, summary_txt: str) -> bytes | None:
     try:
         from weasyprint import HTML
     except Exception:
         return None
 
-    clean_df = _prepare_export_df(po_df, lang, forecast_days)
-    total_units = int(po_df["order_qty"].sum()) if not po_df.empty else 0
-    total_cost = float(po_df["est_order_cost_lkr"].sum()) if not po_df.empty else 0.0
-    today_str = pd.Timestamp.now().strftime("%Y-%m-%d")
-
-    title = (
-        f"Purchase Order Plan ({forecast_days} Days)"
-        if lang == "English"
-        else f"භාණ්ඩ ඇණවුම් සැලසුම (දින {forecast_days})"
-    )
-    summary_txt = (
-        f"Generated: {today_str} &nbsp;|&nbsp; Total Items: {len(po_df)} &nbsp;|&nbsp; "
-        f"Total Units: {total_units:,} &nbsp;|&nbsp; Est. Total: LKR {total_cost:,.0f}"
-        if lang == "English"
-        else f"දිනය: {today_str} &nbsp;|&nbsp; භාණ්ඩ ගණන: {len(po_df)} &nbsp;|&nbsp; "
-        f"මුළු ඒකක: {total_units:,} &nbsp;|&nbsp; ඇස්තමේන්තු මුළු වියදම: රු. {total_cost:,.0f}"
-    )
-
-    headers_html = "".join(f"<th>{html.escape(str(col))}</th>" for col in clean_df.columns)
+    pdf_df = df.head(200)
+    headers_html = "".join(f"<th>{html.escape(str(col))}</th>" for col in pdf_df.columns)
     rows_html = ""
-    for _, row in clean_df.iterrows():
+    for _, row in pdf_df.iterrows():
         cells = ""
         for val in row:
-            if isinstance(val, float):
+            if pd.isna(val):
+                txt = "—"
+            elif isinstance(val, float):
                 txt = f"{val:,.0f}"
             elif isinstance(val, int):
                 txt = f"{val:,}"
@@ -709,7 +704,7 @@ def _df_to_pdf_bytes(po_df: pd.DataFrame, lang: str, forecast_days: int) -> byte
     <body>
         <div class="header">
             <div class="brand">{APP_NAME}</div>
-            <div class="title">{title}</div>
+            <div class="title">{html.escape(title)}</div>
             <div class="meta">{summary_txt}</div>
         </div>
         <table>
@@ -720,6 +715,48 @@ def _df_to_pdf_bytes(po_df: pd.DataFrame, lang: str, forecast_days: int) -> byte
     </html>
     """
     return HTML(string=html_doc).write_pdf()
+
+
+def _render_export_popover(
+    export_df: pd.DataFrame,
+    pdf_title: str,
+    pdf_summary: str,
+    file_prefix: str,
+    sheet_name: str,
+    btn_label: str,
+    lang: str,
+    key_prefix: str,
+):
+    if export_df.empty:
+        return
+    with st.popover(btn_label, use_container_width=True):
+        pdf_bytes = _render_table_pdf_bytes(export_df, pdf_title, pdf_summary)
+        if pdf_bytes:
+            st.download_button(
+                label="PDF (.pdf)" if lang == "English" else "PDF වාර්තාව (.pdf)",
+                data=pdf_bytes,
+                file_name=f"{file_prefix}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+                key=f"{key_prefix}_pdf",
+            )
+        st.download_button(
+            label="Excel (.xlsx)",
+            data=_df_to_excel_bytes(export_df, sheet_name=sheet_name),
+            file_name=f"{file_prefix}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key=f"{key_prefix}_xlsx",
+        )
+        st.download_button(
+            label="CSV (.csv)",
+            data=_df_to_csv_bytes(export_df),
+            file_name=f"{file_prefix}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key=f"{key_prefix}_csv",
+        )
 
 
 def _create_blank_template() -> bytes:
@@ -1074,6 +1111,7 @@ except Exception as e:
 
 action_col = "action_en" if lang_choice == "English" else "action_si"
 reason_col = "reason_en" if lang_choice == "English" else "reason_si"
+today_str = pd.Timestamp.now().strftime("%Y-%m-%d")
 
 urgent_count = int((rec_df["status_code"] == "URGENT_ORDER").sum())
 overstock_count = int((rec_df["status_code"] == "OVERSTOCK").sum())
@@ -1115,32 +1153,29 @@ if st.session_state.active_view == "workbench":
             ].copy()
             with h_r:
                 if not po_df.empty:
-                    export_clean_df = _prepare_export_df(po_df, lang_choice, forecast_days)
-                    with st.popover(t["export_btn"], use_container_width=True):
-                        pdf_bytes = _df_to_pdf_bytes(po_df, lang_choice, forecast_days)
-                        if pdf_bytes:
-                            st.download_button(
-                                label="PDF (.pdf)" if lang_choice == "English" else "PDF වාර්තාව (.pdf)",
-                                data=pdf_bytes,
-                                file_name=f"StockPulse_PO_{forecast_days}days.pdf",
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                            )
-                        st.download_button(
-                            label="Excel (.xlsx)",
-                            data=_df_to_excel_bytes(export_clean_df, sheet_name="Purchase_Order"),
-                            file_name=f"StockPulse_PO_{forecast_days}days.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True,
-                        )
-                        st.download_button(
-                            label="CSV (.csv)",
-                            data=_df_to_csv_bytes(export_clean_df),
-                            file_name=f"StockPulse_PO_{forecast_days}days.csv",
-                            mime="text/csv",
-                            use_container_width=True,
-                        )
+                    po_clean = _prepare_export_df(po_df, lang_choice, forecast_days)
+                    po_title = (
+                        f"Purchase Order Plan ({forecast_days} Days)"
+                        if lang_choice == "English"
+                        else f"භාණ්ඩ ඇණවුම් සැලසුම (දින {forecast_days})"
+                    )
+                    po_summary = (
+                        f"Generated: {today_str} &nbsp;|&nbsp; Items: {len(po_df)} &nbsp;|&nbsp; "
+                        f"Total Units: {int(po_df['order_qty'].sum()):,} &nbsp;|&nbsp; Est. Total: LKR {float(po_df['est_order_cost_lkr'].sum()):,.0f}"
+                        if lang_choice == "English"
+                        else f"දිනය: {today_str} &nbsp;|&nbsp; භාණ්ඩ: {len(po_df)} &nbsp;|&nbsp; "
+                        f"මුළු ඒකක: {int(po_df['order_qty'].sum()):,} &nbsp;|&nbsp; ඇස්තමේන්තු වියදම: රු. {float(po_df['est_order_cost_lkr'].sum()):,.0f}"
+                    )
+                    _render_export_popover(
+                        po_clean,
+                        po_title,
+                        po_summary,
+                        f"StockPulse_PO_{forecast_days}days",
+                        "Purchase_Order",
+                        t["export_btn"],
+                        lang_choice,
+                        "po",
+                    )
 
             if audit_report["total_unique_products"] > audit_report["unique_products"]:
                 st.caption(
@@ -1285,11 +1320,33 @@ elif st.session_state.active_view == "analytics":
             )
 
     with st.container(border=True):
-        st.markdown(f'<div class="pane-title" style="margin-bottom:0.6rem;">{t["breakdown_title"]}</div>', unsafe_allow_html=True)
-        full_df = rec_df.copy()
+        full_df = rec_df[["product", action_col, "current_stock", "predicted_sales", "order_qty", "est_order_cost_lkr", reason_col]].copy()
         full_df[action_col] = full_df[action_col].apply(_strip_leading_emoji)
+
+        b_l, b_r = st.columns([4.2, 0.9], vertical_alignment="center")
+        with b_l:
+            st.markdown(f'<div class="pane-title">{t["breakdown_title"]}</div>', unsafe_allow_html=True)
+        with b_r:
+            bd_clean = _prepare_export_df(full_df, lang_choice, forecast_days)
+            bd_summary = (
+                f"Generated: {today_str} &nbsp;|&nbsp; Products: {len(full_df)} &nbsp;|&nbsp; Est. Budget: LKR {total_order_budget:,.0f}"
+                if lang_choice == "English"
+                else f"දිනය: {today_str} &nbsp;|&nbsp; භාණ්ඩ: {len(full_df)} &nbsp;|&nbsp; ඇස්තමේන්තු වියදම: රු. {total_order_budget:,.0f}"
+            )
+            _render_export_popover(
+                bd_clean,
+                t["breakdown_title"],
+                bd_summary,
+                f"StockPulse_Breakdown_{forecast_days}days",
+                "Cost_Breakdown",
+                t["export_table_btn"],
+                lang_choice,
+                "breakdown",
+            )
+
+        st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
         st.dataframe(
-            full_df[["product", action_col, "current_stock", "predicted_sales", "order_qty", "est_order_cost_lkr", reason_col]],
+            full_df,
             use_container_width=True,
             hide_index=True,
             column_config={
@@ -1324,8 +1381,28 @@ elif st.session_state.active_view == "audit":
             )
     with a_right:
         with st.container(border=True):
-            st.markdown(f'<div class="pane-title" style="margin-bottom:0.65rem;">{t["raw_sample_title"]}</div>', unsafe_allow_html=True)
-            st.dataframe(raw_df.head(20), use_container_width=True, height=340)
+            raw_sample_df = raw_df.head(20)
+            r_l, r_r = st.columns([3.4, 1.0], vertical_alignment="center")
+            with r_l:
+                st.markdown(f'<div class="pane-title">{t["raw_sample_title"]}</div>', unsafe_allow_html=True)
+            with r_r:
+                raw_summary = (
+                    f"Generated: {today_str} &nbsp;|&nbsp; Showing first 20 of {len(raw_df):,} rows"
+                    if lang_choice == "English"
+                    else f"දිනය: {today_str} &nbsp;|&nbsp; මුළු පේළි {len(raw_df):,}න් පළමු පේළි 20"
+                )
+                _render_export_popover(
+                    raw_sample_df,
+                    t["raw_sample_title"],
+                    raw_summary,
+                    "StockPulse_Raw_Sample",
+                    "Raw_Sample",
+                    t["export_table_btn"],
+                    lang_choice,
+                    "raw_sample",
+                )
+            st.markdown('<div style="height: 8px;"></div>', unsafe_allow_html=True)
+            st.dataframe(raw_sample_df, use_container_width=True, height=340)
 
 else:
     api_key = _get_gemini_api_key()
