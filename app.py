@@ -1,4 +1,3 @@
-import importlib
 import io
 import math
 import os
@@ -9,8 +8,6 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
-import src.assistant
-importlib.reload(src.assistant)
 from src.assistant import ask_inventory_assistant
 from src.cleaner import clean_sales_data, load_sales_file
 from src.forecaster import forecast_all_products
@@ -25,7 +22,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Unlock mobile viewport two-finger pinch-to-zoom
+# Enable two-finger pinch-to-zoom on mobile viewports
 components.html(
     """
     <script>
@@ -37,7 +34,6 @@ components.html(
     """,
     height=0,
 )
-
 
 LOGO_SVG = (
     '<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">'
@@ -72,7 +68,6 @@ ICON_TREND_DOWN = (
     '<polyline points="17 18 23 18 23 12"/></svg>'
 )
 
-
 st.markdown(
     """
 <style>
@@ -101,7 +96,6 @@ section[data-testid="stSidebar"] {
     max-width: 1400px;
 }
 
-/* Brand Lockup with Subtle Neon Aura */
 .brand-lockup {
     display: flex;
     align-items: center;
@@ -146,7 +140,6 @@ section[data-testid="stSidebar"] {
     margin: 0.7rem 0 0.95rem 0;
 }
 
-/* Glowing Horizontal Ledger Strip */
 .ledger-bar {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -234,7 +227,6 @@ section[data-testid="stSidebar"] {
     .ledger-cell { border-bottom: 1px solid rgba(55, 65, 81, 0.65); }
 }
 
-/* Panel Headers */
 .pane-title {
     font-size: 1rem;
     font-weight: 700;
@@ -247,7 +239,6 @@ section[data-testid="stSidebar"] {
     margin-top: 0.12rem;
 }
 
-/* Inspector Summary Box with Neon Accent Border */
 .inspector-banner {
     background: rgba(15, 23, 42, 0.9);
     border: 1px solid rgba(52, 211, 153, 0.28);
@@ -287,7 +278,6 @@ section[data-testid="stSidebar"] {
     line-height: 1.5;
 }
 
-/* Mini stats inside inspector */
 .mini-stats {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -324,7 +314,6 @@ section[data-testid="stSidebar"] {
     font-weight: 600;
 }
 
-/* Elevated Dark Glass Card Containers */
 [data-testid="stVerticalBlockBorderWrapper"] {
     background: rgba(17, 24, 39, 0.78) !important;
     backdrop-filter: blur(10px);
@@ -333,7 +322,6 @@ section[data-testid="stSidebar"] {
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-/* Neon Glow Primary & Secondary Buttons */
 .stDownloadButton button,
 .stButton button,
 [data-testid="stPopover"] button {
@@ -365,7 +353,6 @@ button[kind="secondary"]:hover {
     box-shadow: 0 0 12px rgba(16, 185, 129, 0.18) !important;
 }
 
-/* Audit list rows */
 .audit-row {
     display: flex;
     justify-content: space-between;
@@ -377,7 +364,6 @@ button[kind="secondary"]:hover {
 .audit-k { color: #9CA3AF; font-weight: 500; }
 .audit-v { color: #34D399; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-/* Assistant Quick Prompt Hint */
 .quick-lbl {
     font-size: 0.74rem;
     font-weight: 700;
@@ -387,7 +373,7 @@ button[kind="secondary"]:hover {
     margin: 0.6rem 0 0.45rem 0;
 }
 
-/* Allow two-finger pinch-zoom to pass through Plotly's drag overlay */
+/* Allow pinch-zoom gestures to pass through Plotly's drag overlay */
 .nsewdrag {
     pointer-events: none !important;
 }
@@ -409,6 +395,13 @@ TEXT = {
         "use_demo": "Use sample shop dataset",
         "download_template": "Blank Excel template",
         "col_map_header": "Column mapping",
+        "col_date": "Date *",
+        "col_prod": "Product / Item *",
+        "col_qty": "Quantity / Sales *",
+        "col_stock": "Current Stock",
+        "col_price": "Unit Price",
+        "opt_none_forecast": "(None - Forecast Only)",
+        "opt_none": "(None)",
         "top_n_label": "Products to analyze",
         "forecast_days": "Forecast period (days)",
         "safety_stock": "Safety stock buffer (%)",
@@ -432,8 +425,25 @@ TEXT = {
         "search_placeholder": "Search product...",
         "sim_slider": "What-if demand change (%)",
         "no_data_info": "Click 'Upload & Settings' in the top right to upload a sales file or enable the sample dataset.",
+        "breakdown_title": "Full Cost & Coverage Breakdown",
         "audit_title": "Data Cleaning Summary",
         "audit_sub": "Automatic checks performed before forecasting",
+        "audit_orig": "Original rows uploaded",
+        "audit_dup": "Duplicate entries removed",
+        "audit_inv": "Invalid dates / quantities fixed",
+        "audit_norm": "Product names standardized",
+        "audit_range": "Date coverage",
+        "audit_prods": "Products analyzed",
+        "audit_daily": "Daily time-series rows",
+        "raw_sample_title": "Raw Data Sample (First 20 Rows)",
+        "status_labels": {
+            "URGENT_ORDER": "Urgent",
+            "ORDER_SOON": "Order Soon",
+            "FORECAST_ONLY": "Forecast Only",
+            "OVERSTOCK": "Overstock",
+            "NEW_ITEM": "New Item",
+            "HEALTHY": "Healthy",
+        },
         "chat_title": "Shop Inventory Assistant",
         "chat_sub": "Ask questions about your stock, budgets, or supplier orders in English, Sinhala, or Singlish.",
         "chat_clear": "Clear Chat",
@@ -458,6 +468,13 @@ TEXT = {
         "use_demo": "නියැදි කඩේ දත්ත භාවිතා කරන්න",
         "download_template": "හිස් Excel ආකෘතිය",
         "col_map_header": "තීරු ගැලපීම (Column mapping)",
+        "col_date": "දිනය (Date) *",
+        "col_prod": "භාණ්ඩය (Product) *",
+        "col_qty": "විකුණුම් ප්‍රමාණය *",
+        "col_stock": "දැනට තොගය (Stock)",
+        "col_price": "ඒකක මිල (Unit Price)",
+        "opt_none_forecast": "(නැත - අනාවැකිය පමණයි)",
+        "opt_none": "(නැත)",
         "top_n_label": "විශ්ලේෂණය කරන භාණ්ඩ ගණන",
         "forecast_days": "අනාවැකි කාලසීමාව (දින)",
         "safety_stock": "ආරක්ෂිත තොගය (%)",
@@ -481,8 +498,25 @@ TEXT = {
         "search_placeholder": "භාණ්ඩයේ නමින් සොයන්න...",
         "sim_slider": "ඉල්ලුම වෙනස් වීම අත්හදා බලන්න (%)",
         "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර file එකක් දාන්න.",
+        "breakdown_title": "සම්පූර්ණ වියදම් සහ තොග විස්තරය",
         "audit_title": "දත්ත පිරිසිදු කිරීමේ වාර්තාව",
         "audit_sub": "අනාවැකි සකස් කිරීමට පෙර ස්වයංක්‍රීයව නිවැරදි කළ දෝෂ",
+        "audit_orig": "උඩුගත කළ මුළු පේළි ගණන",
+        "audit_dup": "ඉවත් කළ අනුපිටපත් (Duplicates)",
+        "audit_inv": "නිවැරදි කළ දින / ප්‍රමාණ දෝෂ",
+        "audit_norm": "සම්මත කළ භාණ්ඩ නාමයන්",
+        "audit_range": "දත්ත කාල පරාසය",
+        "audit_prods": "විශ්ලේෂණය කළ භාණ්ඩ",
+        "audit_daily": "දෛනික දත්ත පේළි ගණන",
+        "raw_sample_title": "මුල් දත්ත නියැදිය (පළමු පේළි 20)",
+        "status_labels": {
+            "URGENT_ORDER": "හදිසි ඇණවුම්",
+            "ORDER_SOON": "ළඟදීම ඇණවුම්",
+            "FORECAST_ONLY": "අනාවැකිය පමණයි",
+            "OVERSTOCK": "අතිරික්ත තොග",
+            "NEW_ITEM": "නව භාණ්ඩ",
+            "HEALTHY": "සමතුලිතයි",
+        },
         "chat_title": "කඩේ තොග සහායක (AI Assistant)",
         "chat_sub": "ඔබේ තොග, වියදම්, සහ ඇණවුම් ගැන සිංහලෙන්, Singlish වලින්, හෝ English වලින් ඕනෑම ප්‍රශ්නයක් අහන්න.",
         "chat_clear": "Chat මකන්න",
@@ -669,7 +703,8 @@ def build_budget_donut_chart(rec_df: pd.DataFrame, lang: str) -> go.Figure:
     order_df = rec_df[rec_df["est_order_cost_lkr"] > 0].nlargest(10, "est_order_cost_lkr")
     fig = go.Figure()
     if order_df.empty:
-        fig.add_annotation(text="No unit price data", showarrow=False, font=dict(size=13, color="#9CA3AF"))
+        msg = "No unit price data" if lang == "English" else "ඒකක මිල දත්ත නොමැත"
+        fig.add_annotation(text=msg, showarrow=False, font=dict(size=13, color="#9CA3AF"))
     else:
         fig.add_trace(go.Pie(
             labels=order_df["product"], values=order_df["est_order_cost_lkr"], hole=0.62,
@@ -701,7 +736,6 @@ if "pending_prompt" not in st.session_state:
 
 demo_path = Path(__file__).resolve().parent / "data" / "lanka_shop_messy_sales.xlsx"
 
-# --- ROW 1: TOP BRAND HEADER & ACTIONS ---
 top_brand, top_spacer, top_actions = st.columns([2.2, 0.8, 1.6], vertical_alignment="center")
 
 with top_actions:
@@ -730,7 +764,6 @@ with top_actions:
 
             col_map_placeholder = st.container()
 
-# Load raw data
 raw_df = None
 if uploaded_file is not None:
     try:
@@ -753,7 +786,6 @@ with top_brand:
 
 st.markdown('<div class="top-divider"></div>', unsafe_allow_html=True)
 
-# --- ROW 2: CLEAR NAVIGATION BUTTONS (4 Views) ---
 n1, n2, n3, n4, n_fill = st.columns([1.15, 1.15, 1.0, 1.1, 1.6])
 with n1:
     if st.button(
@@ -792,28 +824,28 @@ if raw_df is None:
     st.info(t["no_data_info"])
     st.stop()
 
-# Populate column mapping inside popover
 cols = list(raw_df.columns)
 with col_map_placeholder:
     with st.expander(t["col_map_header"], expanded=(uploaded_file is not None)):
-        col_date = st.selectbox("Date *", cols, index=_guess_column_index(cols, ["date", "day", "time", "invoice"], 0))
-        col_prod = st.selectbox("Product / Item *", cols, index=_guess_column_index(cols, ["item", "product", "desc", "sub-category", "sku", "name"], 1))
-        col_qty = st.selectbox("Quantity / Sales *", cols, index=_guess_column_index(cols, ["qty", "quantity", "sales", "sold", "units"], 2))
-        stock_options = ["(None - Forecast Only)"] + cols
-        col_stock = st.selectbox("Current Stock", stock_options, index=_guess_optional_index(cols, ["stock", "inventory", "balance", "on_hand"]))
-        price_options = ["(None)"] + cols
-        col_price = st.selectbox("Unit Price", price_options, index=_guess_optional_index(cols, ["price", "cost", "lkr", "rate"]))
+        col_date = st.selectbox(t["col_date"], cols, index=_guess_column_index(cols, ["date", "day", "time", "invoice"], 0))
+        col_prod = st.selectbox(t["col_prod"], cols, index=_guess_column_index(cols, ["item", "product", "desc", "sub-category", "sku", "name"], 1))
+        col_qty = st.selectbox(t["col_qty"], cols, index=_guess_column_index(cols, ["qty", "quantity", "sales", "sold", "units"], 2))
+        stock_options = [t["opt_none_forecast"]] + cols
+        col_stock = st.selectbox(t["col_stock"], stock_options, index=_guess_optional_index(cols, ["stock", "inventory", "balance", "on_hand"]))
+        price_options = [t["opt_none"]] + cols
+        col_price = st.selectbox(t["col_price"], price_options, index=_guess_optional_index(cols, ["price", "cost", "lkr", "rate"]))
 
     column_map = {
         "date": col_date,
         "product": col_prod,
         "quantity": col_qty,
-        "current_stock": None if col_stock == "(None - Forecast Only)" else col_stock,
-        "unit_price": None if col_price == "(None)" else col_price,
+        "current_stock": None if col_stock == t["opt_none_forecast"] else col_stock,
+        "unit_price": None if col_price == t["opt_none"] else col_price,
     }
 
 try:
-    with st.spinner("Updating demand projections..."):
+    spinner_msg = "Updating demand projections..." if lang_choice == "English" else "ඉල්ලුම් අනාවැකි යාවත්කාලීන වෙමින්..."
+    with st.spinner(spinner_msg):
         daily_df, meta_df, audit_report, forecasts = run_cached_pipeline(
             raw_df, column_map, top_n_products, forecast_days, evaluate_accuracy
         )
@@ -828,7 +860,6 @@ except Exception as e:
 action_col = "action_en" if lang_choice == "English" else "action_si"
 reason_col = "reason_en" if lang_choice == "English" else "reason_si"
 
-# --- HORIZONTAL LEDGER BAR ---
 urgent_count = int((rec_df["status_code"] == "URGENT_ORDER").sum())
 overstock_count = int((rec_df["status_code"] == "OVERSTOCK").sum())
 total_order_units = int(rec_df["order_qty"].sum())
@@ -852,7 +883,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
+# Master-detail split workbench
 if st.session_state.active_view == "workbench":
     left_pane, right_pane = st.columns([1.35, 1.0], gap="medium")
 
@@ -886,14 +917,7 @@ if st.session_state.active_view == "workbench":
             with fc1:
                 search_q = st.text_input("search", placeholder=t["search_placeholder"], label_visibility="collapsed")
             with fc2:
-                status_labels = {
-                    "URGENT_ORDER": "Urgent",
-                    "ORDER_SOON": "Order Soon",
-                    "FORECAST_ONLY": "Forecast Only",
-                    "OVERSTOCK": "Overstock",
-                    "NEW_ITEM": "New Item",
-                    "HEALTHY": "Healthy",
-                }
+                status_labels = t["status_labels"]
                 avail_st = rec_df["status_code"].unique().tolist()
                 sel_st = st.multiselect(
                     "status",
@@ -966,6 +990,7 @@ if st.session_state.active_view == "workbench":
 
             demand_shift = st.slider(t["sim_slider"], min_value=-30, max_value=50, value=0, step=5)
 
+            # Recompute reorder quantity dynamically with safety stock buffer
             curr_stk_val = int(prod_row["current_stock"]) if pd.notna(prod_row["current_stock"]) else 0
             sim_pred = int(round(prod_row["predicted_sales"] * (1 + demand_shift / 100.0)))
             sim_safety = math.ceil(sim_pred * (safety_stock_pct / 100.0))
@@ -990,6 +1015,7 @@ if st.session_state.active_view == "workbench":
                 config={"displayModeBar": False},
             )
 
+# Analytics & budget breakdown
 elif st.session_state.active_view == "analytics":
     c1, c2 = st.columns([1.35, 1], gap="medium")
     with c1:
@@ -1016,7 +1042,7 @@ elif st.session_state.active_view == "analytics":
             )
 
     with st.container(border=True):
-        st.markdown('<div class="pane-title" style="margin-bottom:0.6rem;">Full Cost & Coverage Breakdown</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="pane-title" style="margin-bottom:0.6rem;">{t["breakdown_title"]}</div>', unsafe_allow_html=True)
         full_df = rec_df.copy()
         full_df[action_col] = full_df[action_col].apply(_strip_leading_emoji)
         st.dataframe(
@@ -1027,13 +1053,14 @@ elif st.session_state.active_view == "analytics":
                 "product": "Product" if lang_choice == "English" else "භාණ්ඩය",
                 action_col: "Recommendation" if lang_choice == "English" else "නිර්දේශය",
                 "current_stock": st.column_config.NumberColumn("On Hand" if lang_choice == "English" else "දැනට තොගය", format="%d"),
-                "predicted_sales": st.column_config.NumberColumn(f"{forecast_days}d Demand", format="%d"),
+                "predicted_sales": st.column_config.NumberColumn(f"{forecast_days}d Demand" if lang_choice == "English" else f"දින {forecast_days} ඉල්ලුම", format="%d"),
                 "order_qty": st.column_config.NumberColumn("Order Qty" if lang_choice == "English" else "ඇණවුම", format="%d"),
                 "est_order_cost_lkr": st.column_config.NumberColumn("Est. Cost (LKR)" if lang_choice == "English" else "වියදම (LKR)", format="%,.0f"),
                 reason_col: "Explanation" if lang_choice == "English" else "විස්තරය",
             },
         )
 
+# Data cleaning audit report
 elif st.session_state.active_view == "audit":
     a_left, a_right = st.columns([1, 1.6], gap="medium")
     with a_left:
@@ -1044,21 +1071,21 @@ elif st.session_state.active_view == "audit":
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f'<div class="audit-row"><span class="audit-k">Original rows uploaded</span><span class="audit-v">{audit_report["original_rows"]:,}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Duplicate entries removed</span><span class="audit-v">{audit_report["duplicates_removed"]:,}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Invalid dates / quantities fixed</span><span class="audit-v">{audit_report["invalid_dates_removed"] + audit_report["invalid_qty_removed"]:,}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Product names standardized</span><span class="audit-v">{audit_report["merged_name_variants"]:,}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Date coverage</span><span class="audit-v">{audit_report["date_range_start"]} → {audit_report["date_range_end"]}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Products analyzed</span><span class="audit-v">{audit_report["unique_products"]} / {audit_report["total_unique_products"]:,}</span></div>'
-                f'<div class="audit-row"><span class="audit-k">Daily time-series rows</span><span class="audit-v">{audit_report["final_daily_rows"]:,}</span></div>',
+                f'<div class="audit-row"><span class="audit-k">{t["audit_orig"]}</span><span class="audit-v">{audit_report["original_rows"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_dup"]}</span><span class="audit-v">{audit_report["duplicates_removed"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_inv"]}</span><span class="audit-v">{audit_report["invalid_dates_removed"] + audit_report["invalid_qty_removed"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_norm"]}</span><span class="audit-v">{audit_report["merged_name_variants"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_range"]}</span><span class="audit-v">{audit_report["date_range_start"]} → {audit_report["date_range_end"]}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_prods"]}</span><span class="audit-v">{audit_report["unique_products"]} / {audit_report["total_unique_products"]:,}</span></div>'
+                f'<div class="audit-row"><span class="audit-k">{t["audit_daily"]}</span><span class="audit-v">{audit_report["final_daily_rows"]:,}</span></div>',
                 unsafe_allow_html=True,
             )
     with a_right:
         with st.container(border=True):
-            st.markdown('<div class="pane-title" style="margin-bottom:0.65rem;">Raw Data Sample (First 20 Rows)</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="pane-title" style="margin-bottom:0.65rem;">{t["raw_sample_title"]}</div>', unsafe_allow_html=True)
             st.dataframe(raw_df.head(20), use_container_width=True, height=340)
 
-
+# Multilingual inventory assistant
 else:
     api_key = _get_gemini_api_key()
 
@@ -1111,7 +1138,6 @@ else:
 
         st.markdown('<div style="height: 6px;"></div>', unsafe_allow_html=True)
 
-       
         bar_input, bar_lang = st.columns([3.65, 1.35], vertical_alignment="bottom")
         with bar_input:
             with st.form("assistant_input_form", clear_on_submit=True, border=False):
