@@ -118,9 +118,15 @@ def clean_sales_data(
             .rename(columns={"index": "ds"})
         )
         reindexed["product"] = str(prod)
-        daily_frames.append(reindexed[["product", "ds", "y"]])
+        reindexed["date"] = reindexed["ds"]
+        reindexed["quantity"] = reindexed["y"]
+        daily_frames.append(reindexed[["product", "date", "ds", "quantity", "y"]])
 
-    daily_df = pd.concat(daily_frames, ignore_index=True) if daily_frames else pd.DataFrame(columns=["product", "ds", "y"])
+    daily_df = (
+        pd.concat(daily_frames, ignore_index=True)
+        if daily_frames
+        else pd.DataFrame(columns=["product", "date", "ds", "quantity", "y"])
+    )
 
     analyzed_products = sorted(daily_df["product"].unique().tolist())
     meta_rows = []
