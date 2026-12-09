@@ -214,9 +214,9 @@ def ask_inventory_assistant(
 
     contents = []
     for msg in chat_history[-6:]:
-        role = "user" if msg["role"] == "user" else "model"
-        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
-    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=user_message)]))
+        hist_role = "user" if msg["role"] == "user" else "model"
+        contents.append(types.Content(role=hist_role, parts=[types.Part.from_text(text=msg["content"])]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
     client = genai.Client(api_key=api_key.strip())
     models_to_try = _discover_available_models(client)
