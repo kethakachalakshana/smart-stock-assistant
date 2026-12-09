@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import re
+import time
 import pandas as pd
 from google import genai
 from google.genai import types
@@ -182,29 +183,31 @@ def _build_compact_inventory_context(
 
 def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
     if cache_key in _DISCOVERED_MODELS_CACHE:
-        return [m for m in _DISCOVERED_MODELS_CACHE[cache_key] if m not in _DEAD_MODELS]
+        cached = [m for m in _DISCOVERED_MODELS_CACHE[cache_key] if m not in _DEAD_MODELS]
+        if cached:
+            return cached
 
     preferred = [
+        "gemini-2.5-flash",
         "gemini-3.8-flash",
         "gemini-3.5-flash",
         "gemini-3-flash",
-        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
     ]
     skip_keywords = (
         "embedding", "imagen", "image", "veo", "tts", "audio", "live",
         "robotics", "computer-use", "deep-research", "thinking", "aqa", "gemma",
-        "2.0-flash", "1.5-", "1.0-", "2.5-pro",
+        "2.0-flash", "1.5-", "1.0-", "2.5-pro", "pro",
     )
 
     discovered: list[str] = []
     try:
-        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=12.0)
+        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=10.0)
         for m in raw_models:
             name = getattr(m, "name", "") or ""
             short_name = name.replace("models/", "").strip()
             lower_n = short_name.lower()
-            if not short_name or "gemini" not in lower_n:
+            if not short_name or "gemini" not in lower_n or "flash" not in lower_n:
                 continue
             if any(skip in lower_n for skip in skip_keywords):
                 continue
@@ -224,12 +227,10 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
         if p in discovered and p not in ordered and p not in _DEAD_MODELS:
             ordered.append(p)
 
-    # Newest stable full flash models first, then other flash models
     stable_flash = sorted(
         [
             d for d in discovered
-            if "flash" in d.lower()
-            and "lite" not in d.lower()
+            if "lite" not in d.lower()
             and not any(tag in d.lower() for tag in ("preview", "exp", "latest"))
             and d not in ordered
             and d not in _DEAD_MODELS
@@ -239,40 +240,32 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
     ordered.extend(stable_flash)
 
     other_flash = sorted(
-        [d for d in discovered if "flash" in d.lower() and d not in ordered and d not in _DEAD_MODELS],
+        [d for d in discovered if d not in ordered and d not in _DEAD_MODELS],
         reverse=True,
     )
     ordered.extend(other_flash)
 
     if ordered:
-        final_list = ordered[:5]
+        final_list = ordered[:4]
         _DISCOVERED_MODELS_CACHE[cache_key] = final_list
         return final_list
 
     return [p for p in preferred if p not in _DEAD_MODELS]
 
 
-def _format_friendly_error(
-    err: Exception | None,
-    reply_language: str,
-    last_model: str = "",
-) -> str:
+def _is_transient_error(err: Exception | None) -> bool:
+    if isinstance(err, TimeoutError):
+        return True
+    txt = str(err or "").lower()
+    return any(
+        k in txt
+        for k in ("429", "500", "502", "503", "504", "resource_exhausted", "overloaded", "unavailable", "quota", "rate limit", "timeout", "timed out")
+    )
+
+
+def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
     err_txt = str(err or "").lower()
     is_si = reply_language == "සිංහල"
-
-    if isinstance(err, TimeoutError) or "timed out" in err_txt or "timeout" in err_txt:
-        return (
-            "AI සේවාවෙන් පිළිතුරු ලැබීමට ප්‍රමාද විය. කරුණාකර තත්පර 10කින් නැවත පණිවිඩය යවන්න."
-            if is_si
-            else "The AI service took too long to respond. Please wait a few seconds and try again."
-        )
-
-    if any(k in err_txt for k in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
-        return (
-            "AI සහායක දැනට කාර්යබහුලයි (Free tier සීමාවට ළඟා වී ඇත). කරුණාකර තත්පර 30–60කින් නැවත උත්සාහ කරන්න."
-            if is_si
-            else "The AI assistant is temporarily busy due to API rate limits. Please wait 30–60 seconds and try again."
-        )
 
     if any(k in err_txt for k in ("401", "403", "api_key_invalid", "invalid api key", "permission_denied")):
         return (
@@ -281,12 +274,17 @@ def _format_friendly_error(
             else "The configured GEMINI_API_KEY is invalid or lacks permission. Please check your Streamlit Secrets."
         )
 
-    short_detail = str(err or "Unknown error").replace("\n", " ")[:140]
-    tag = f" ({last_model}: {short_detail})" if last_model else f" ({short_detail})"
+    if any(k in err_txt for k in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
+        return (
+            "AI සහායක මොහොතකට කාර්යබහුලයි (Free tier සීමාව). තත්පර 20–30කින් නැවත පණිවිඩය යවන්න."
+            if is_si
+            else "The AI assistant is temporarily busy due to free-tier rate limits. Please try again in 20–30 seconds."
+        )
+
     return (
-        f"AI සහායක සමඟ සම්බන්ධ වීමේ දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න.{tag}"
+        "AI සේවාව මොහොතකට කාර්යබහුලයි. කරුණාකර තත්පර කිහිපයකින් නැවත උත්සාහ කරන්න."
         if is_si
-        else f"Temporary connection issue with the AI assistant. Please try again in a moment.{tag}"
+        else "The AI service is temporarily busy. Please try again in a few seconds."
     )
 
 
@@ -360,38 +358,43 @@ def ask_inventory_assistant(
     if cached_winner and cached_winner not in _DEAD_MODELS:
         models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
-    best_err = None
-    best_model = ""
-    for model_name in models_to_try[:5]:
-        try:
-            response = _run_with_timeout(
-                lambda m=model_name: client.models.generate_content(
-                    model=m,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.2,
-                        max_output_tokens=8192,
-                    ),
-                ),
-                timeout_sec=25.0,
-            )
-            if response and response.text:
-                _WORKING_MODEL_CACHE[cache_key] = model_name
-                return response.text.strip()
-        except Exception as e:
-            err_lower = str(e).lower()
-            if "404" in err_lower or "not_found" in err_lower or "no longer available" in err_lower:
-                _DEAD_MODELS.add(model_name)
-                if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                    _WORKING_MODEL_CACHE.pop(cache_key, None)
-                if best_err is None:
-                    best_err = e
-                    best_model = model_name
-            else:
-                # Prefer keeping real rate-limit/timeout errors over 404s
-                best_err = e
-                best_model = model_name
-            continue
+    last_err = None
+    saw_transient = False
 
-    return _format_friendly_error(best_err, reply_language, last_model=best_model)
+    # Pass 1: try available healthy flash models; Pass 2: brief quiet retry on transient busy errors
+    for attempt in range(2):
+        if attempt == 1:
+            if not saw_transient:
+                break
+            time.sleep(2.5)
+
+        active_candidates = [m for m in models_to_try if m not in _DEAD_MODELS][:3]
+        for model_name in active_candidates:
+            try:
+                response = _run_with_timeout(
+                    lambda m=model_name: client.models.generate_content(
+                        model=m,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.2,
+                            max_output_tokens=8192,
+                        ),
+                    ),
+                    timeout_sec=22.0,
+                )
+                if response and response.text:
+                    _WORKING_MODEL_CACHE[cache_key] = model_name
+                    return response.text.strip()
+            except Exception as e:
+                last_err = e
+                err_lower = str(e).lower()
+                if "404" in err_lower or "not_found" in err_lower or "no longer available" in err_lower:
+                    _DEAD_MODELS.add(model_name)
+                    if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                        _WORKING_MODEL_CACHE.pop(cache_key, None)
+                elif _is_transient_error(e):
+                    saw_transient = True
+                continue
+
+    return _format_friendly_error(last_err, reply_language)
