@@ -38,7 +38,7 @@ components.html(
     height=0,
 )
 
-# --- Minimal Inline SVG Brand Logo & Neon Metric Icons ---
+
 LOGO_SVG = (
     '<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">'
     '<defs><linearGradient id="neonGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">'
@@ -72,7 +72,7 @@ ICON_TREND_DOWN = (
     '<polyline points="17 18 23 18 23 12"/></svg>'
 )
 
-# --- Custom CSS: Obsidian Dark + Emerald/Cyan Neon SaaS Workbench ---
+
 st.markdown(
     """
 <style>
@@ -690,7 +690,6 @@ def build_budget_donut_chart(rec_df: pd.DataFrame, lang: str) -> go.Figure:
     return fig
 
 
-# --- Initialize Session State ---
 if "lang" not in st.session_state:
     st.session_state.lang = "English"
 if "active_view" not in st.session_state:
@@ -813,7 +812,6 @@ with col_map_placeholder:
         "unit_price": None if col_price == "(None)" else col_price,
     }
 
-# --- Run Forecasting Pipeline ---
 try:
     with st.spinner("Updating demand projections..."):
         daily_df, meta_df, audit_report, forecasts = run_cached_pipeline(
@@ -854,9 +852,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ==============================================================================
-# VIEW 1: MASTER-DETAIL SPLIT-SCREEN WORKBENCH
-# ==============================================================================
+
 if st.session_state.active_view == "workbench":
     left_pane, right_pane = st.columns([1.35, 1.0], gap="medium")
 
@@ -994,9 +990,6 @@ if st.session_state.active_view == "workbench":
                 config={"displayModeBar": False},
             )
 
-# ==============================================================================
-# VIEW 2: ANALYTICS & BUDGET BREAKDOWN
-# ==============================================================================
 elif st.session_state.active_view == "analytics":
     c1, c2 = st.columns([1.35, 1], gap="medium")
     with c1:
@@ -1041,9 +1034,6 @@ elif st.session_state.active_view == "analytics":
             },
         )
 
-# ==============================================================================
-# VIEW 3: DATA AUDIT LOG
-# ==============================================================================
 elif st.session_state.active_view == "audit":
     a_left, a_right = st.columns([1, 1.6], gap="medium")
     with a_left:
@@ -1068,9 +1058,7 @@ elif st.session_state.active_view == "audit":
             st.markdown('<div class="pane-title" style="margin-bottom:0.65rem;">Raw Data Sample (First 20 Rows)</div>', unsafe_allow_html=True)
             st.dataframe(raw_df.head(20), use_container_width=True, height=340)
 
-# ==============================================================================
-# VIEW 4: MULTILINGUAL SHOP AI ASSISTANT (Sinhala / Singlish / English)
-# ==============================================================================
+
 else:
     api_key = _get_gemini_api_key()
 
@@ -1123,7 +1111,7 @@ else:
 
         st.markdown('<div style="height: 6px;"></div>', unsafe_allow_html=True)
 
-        # --- Bottom Input Bar: Type Box on Left, Reply Language Selector on Right ---
+       
         bar_input, bar_lang = st.columns([3.65, 1.35], vertical_alignment="bottom")
         with bar_input:
             with st.form("assistant_input_form", clear_on_submit=True, border=False):
