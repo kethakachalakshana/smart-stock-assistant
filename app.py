@@ -887,6 +887,8 @@ def build_forecast_chart(product_name: str, fc_result: dict, lang: str, demand_s
     fig = go.Figure()
 
     if fc_result["status"] == "insufficient_data":
+        chart_df = chart_df.loc[:, ~chart_df.columns.duplicated()].copy()
+        chart_df = chart_df.reset_index(drop=True)
         fig.add_trace(go.Bar(
             x=chart_df["ds"], y=chart_df["actual"],
             name="Actual Sales" if lang == "English" else "සැබෑ විකුණුම්",

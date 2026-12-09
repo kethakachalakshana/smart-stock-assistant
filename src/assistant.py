@@ -4,9 +4,10 @@ import pandas as pd
 from google import genai
 from google.genai import types
 
-# Cache discovered models (only when discovery succeeds) and the last working model
+# Cache discovered models, last working model, and permanently unavailable (404) models
 _DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
 _WORKING_MODEL_CACHE: dict[str, str] = {}
+_DEAD_MODELS: set[str] = set()
 
 _STOP_WORDS = {
     "the", "and", "for", "with", "this", "that", "from", "have", "what", "which",
@@ -181,19 +182,19 @@ def _build_compact_inventory_context(
 
 def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
     if cache_key in _DISCOVERED_MODELS_CACHE:
-        return _DISCOVERED_MODELS_CACHE[cache_key]
+        return [m for m in _DISCOVERED_MODELS_CACHE[cache_key] if m not in _DEAD_MODELS]
 
     preferred = [
-        "gemini-2.5-flash",
-        "gemini-3-flash",
-        "gemini-3.5-flash",
         "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3-flash",
+        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
     ]
     skip_keywords = (
         "embedding", "imagen", "image", "veo", "tts", "audio", "live",
         "robotics", "computer-use", "deep-research", "thinking", "aqa", "gemma",
+        "2.0-flash", "1.5-", "1.0-", "2.5-pro",
     )
 
     discovered: list[str] = []
@@ -220,10 +221,10 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
 
     ordered: list[str] = []
     for p in preferred:
-        if p in discovered and p not in ordered:
+        if p in discovered and p not in ordered and p not in _DEAD_MODELS:
             ordered.append(p)
 
-    # Stable full flash models first, then other flash models, then remaining text models
+    # Newest stable full flash models first, then other flash models
     stable_flash = sorted(
         [
             d for d in discovered
@@ -231,28 +232,24 @@ def _discover_available_models(client: genai.Client, cache_key: str) -> list[str
             and "lite" not in d.lower()
             and not any(tag in d.lower() for tag in ("preview", "exp", "latest"))
             and d not in ordered
+            and d not in _DEAD_MODELS
         ],
         reverse=True,
     )
     ordered.extend(stable_flash)
 
     other_flash = sorted(
-        [d for d in discovered if "flash" in d.lower() and d not in ordered],
+        [d for d in discovered if "flash" in d.lower() and d not in ordered and d not in _DEAD_MODELS],
         reverse=True,
     )
     ordered.extend(other_flash)
 
-    for d in sorted(discovered, reverse=True):
-        if d not in ordered:
-            ordered.append(d)
-
     if ordered:
-        final_list = ordered[:6]
+        final_list = ordered[:5]
         _DISCOVERED_MODELS_CACHE[cache_key] = final_list
         return final_list
 
-    # Do not cache fallback if list() failed so the next turn retries discovery
-    return preferred[:5]
+    return [p for p in preferred if p not in _DEAD_MODELS]
 
 
 def _format_friendly_error(
@@ -358,15 +355,14 @@ def ask_inventory_assistant(
     cache_key = clean_key[-8:]
     base_models = _discover_available_models(client, cache_key)
 
-    models_to_try = list(base_models)
+    models_to_try = [m for m in base_models if m not in _DEAD_MODELS]
     cached_winner = _WORKING_MODEL_CACHE.get(cache_key)
-    if cached_winner:
+    if cached_winner and cached_winner not in _DEAD_MODELS:
         models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
-    last_err = None
-    last_model = ""
+    best_err = None
+    best_model = ""
     for model_name in models_to_try[:5]:
-        last_model = model_name
         try:
             response = _run_with_timeout(
                 lambda m=model_name: client.models.generate_content(
@@ -384,9 +380,18 @@ def ask_inventory_assistant(
                 _WORKING_MODEL_CACHE[cache_key] = model_name
                 return response.text.strip()
         except Exception as e:
-            last_err = e
-            if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                _WORKING_MODEL_CACHE.pop(cache_key, None)
+            err_lower = str(e).lower()
+            if "404" in err_lower or "not_found" in err_lower or "no longer available" in err_lower:
+                _DEAD_MODELS.add(model_name)
+                if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                    _WORKING_MODEL_CACHE.pop(cache_key, None)
+                if best_err is None:
+                    best_err = e
+                    best_model = model_name
+            else:
+                # Prefer keeping real rate-limit/timeout errors over 404s
+                best_err = e
+                best_model = model_name
             continue
 
-    return _format_friendly_error(last_err, reply_language, last_model=last_model)
+    return _format_friendly_error(best_err, reply_language, last_model=best_model)
