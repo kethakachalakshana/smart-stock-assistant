@@ -22,7 +22,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Enable two-finger pinch-to-zoom on mobile viewports
 components.html(
     """
     <script>
@@ -373,7 +372,6 @@ button[kind="secondary"]:hover {
     margin: 0.6rem 0 0.45rem 0;
 }
 
-/* Allow pinch-zoom gestures to pass through Plotly's drag overlay */
 .nsewdrag {
     pointer-events: none !important;
 }
@@ -392,6 +390,8 @@ TEXT = {
         "settings_btn": "Upload & Settings",
         "export_btn": "Export PO (.xlsx)",
         "upload_label": "Upload sales file (.xlsx, .csv)",
+        "append_mode": "Append to existing uploaded data",
+        "clear_uploaded": "Clear saved upload",
         "use_demo": "Use sample shop dataset",
         "download_template": "Blank Excel template",
         "col_map_header": "Column mapping",
@@ -405,6 +405,8 @@ TEXT = {
         "top_n_label": "Products to analyze",
         "forecast_days": "Forecast period (days)",
         "safety_stock": "Safety stock buffer (%)",
+        "lead_time": "Supplier lead time (days)",
+        "pack_size": "Order pack / case size",
         "eval_acc": "Show forecast error (WAPE)",
         "kpi_urgent": "Urgent Reorders",
         "kpi_units": "Total Order Qty",
@@ -418,13 +420,19 @@ TEXT = {
         "badge_lkr": "LKR est.",
         "list_title": "Inventory Queue",
         "list_hint": "Select any product row to inspect its forecast & simulate demand",
+        "wa_po_title": "WhatsApp Supplier PO (1-Click Copy)",
         "insp_title": "Product Inspector & Simulator",
         "mini_demand": "{d}d Demand",
         "mini_order": "Order Qty",
         "mini_cost": "Est. Cost",
+        "delta_vs_base": "{d:+d} vs base",
+        "delta_trend": "{t:+.1f}% trend",
+        "delta_adj": "{s:+d}% adj.",
         "search_placeholder": "Search product...",
         "sim_slider": "What-if demand change (%)",
         "no_data_info": "Click 'Upload & Settings' in the top right to upload a sales file or enable the sample dataset.",
+        "err_read": "Could not read uploaded file",
+        "err_process": "Could not process dataset",
         "breakdown_title": "Full Cost & Coverage Breakdown",
         "audit_title": "Data Cleaning Summary",
         "audit_sub": "Automatic checks performed before forecasting",
@@ -465,6 +473,8 @@ TEXT = {
         "settings_btn": "File Upload සහ සැකසුම්",
         "export_btn": "ඇණවුම බාගන්න (.xlsx)",
         "upload_label": "විකුණුම් file එක (.xlsx, .csv)",
+        "append_mode": "පෙර දැමූ දත්තවලට අලුත් file එක එකතු කරන්න",
+        "clear_uploaded": "Saved දත්ත මකන්න",
         "use_demo": "නියැදි කඩේ දත්ත භාවිතා කරන්න",
         "download_template": "හිස් Excel ආකෘතිය",
         "col_map_header": "තීරු ගැලපීම (Column mapping)",
@@ -478,6 +488,8 @@ TEXT = {
         "top_n_label": "විශ්ලේෂණය කරන භාණ්ඩ ගණන",
         "forecast_days": "අනාවැකි කාලසීමාව (දින)",
         "safety_stock": "ආරක්ෂිත තොගය (%)",
+        "lead_time": "බඩු ලැබීමට ගතවන දින (Lead Time)",
+        "pack_size": "ඇණවුම් පැකට් / පෙට්ටි ප්‍රමාණය",
         "eval_acc": "නිරවද්‍යතාවය (WAPE) පෙන්වන්න",
         "kpi_urgent": "වහාම ඇණවුම් කළ යුතු",
         "kpi_units": "මුළු ඇණවුම් ඒකක",
@@ -491,13 +503,19 @@ TEXT = {
         "badge_lkr": "රු. ඇස්තමේන්තුව",
         "list_title": "තොග ක්‍රියාමාර්ග ලැයිස්තුව",
         "list_hint": "අනාවැකිය බැලීමට පහළ ඕනෑම භාණ්ඩයක් click කරන්න",
+        "wa_po_title": "Supplier ට යවන WhatsApp ඇණවුම (Copy කරගන්න)",
         "insp_title": "භාණ්ඩ විස්තර සහ Simulator",
         "mini_demand": "දින {d} ඉල්ලුම",
         "mini_order": "ඇණවුම් ප්‍රමාණය",
         "mini_cost": "ඇස්තමේන්තු වියදම",
+        "delta_vs_base": "මුල් ඇණවුමට {d:+d}",
+        "delta_trend": "{t:+.1f}% ප්‍රවණතාව",
+        "delta_adj": "{s:+d}% වෙනස",
         "search_placeholder": "භාණ්ඩයේ නමින් සොයන්න...",
         "sim_slider": "ඉල්ලුම වෙනස් වීම අත්හදා බලන්න (%)",
         "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර file එකක් දාන්න.",
+        "err_read": "File එක කියවීමට නොහැකි විය",
+        "err_process": "දත්ත සැකසීමේ දෝෂයකි",
         "breakdown_title": "සම්පූර්ණ වියදම් සහ තොග විස්තරය",
         "audit_title": "දත්ත පිරිසිදු කිරීමේ වාර්තාව",
         "audit_sub": "අනාවැකි සකස් කිරීමට පෙර ස්වයංක්‍රීයව නිවැරදි කළ දෝෂ",
@@ -572,6 +590,28 @@ def _create_blank_template() -> bytes:
         {"Sale Date": "2026-10-02", "Item Name": "Munchee Cream Cracker", "Qty Sold": 9, "Current Stock": 45, "Unit Price (LKR)": 320},
     ])
     return _df_to_excel_bytes(sample, sheet_name="Sales_Template")
+
+
+def _format_whatsapp_po(po_df: pd.DataFrame, lang: str, forecast_days: int) -> str:
+    if po_df.empty:
+        return "No items currently require ordering." if lang == "English" else "දැනට ඇණවුම් කිරීමට අවශ්‍ය භාණ්ඩ නොමැත."
+    header = (
+        f"*Purchase Order ({forecast_days}-Day Plan) — {APP_NAME}*"
+        if lang == "English"
+        else f"*භාණ්ඩ ඇණවුම (දින {forecast_days} සැලසුම) — {APP_NAME}*"
+    )
+    lines = [header, ""]
+    for idx, r in enumerate(po_df.itertuples(), start=1):
+        lines.append(f"{idx}. {r.product} — {int(r.order_qty):,} units")
+    total_cost = float(po_df["est_order_cost_lkr"].sum())
+    if total_cost > 0:
+        lines.append("")
+        lines.append(
+            f"Est. Total: LKR {total_cost:,.0f}"
+            if lang == "English"
+            else f"ඇස්තමේන්තු මුළු වියදම: රු. {total_cost:,.0f}"
+        )
+    return "\n".join(lines)
 
 
 @st.cache_data(show_spinner=False)
@@ -733,6 +773,10 @@ if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
+if "persisted_raw_df" not in st.session_state:
+    st.session_state.persisted_raw_df = None
+if "last_uploaded_sig" not in st.session_state:
+    st.session_state.last_uploaded_sig = None
 
 demo_path = Path(__file__).resolve().parent / "data" / "lanka_shop_messy_sales.xlsx"
 
@@ -746,8 +790,14 @@ with top_actions:
 
     with act_c1:
         with st.popover(t["settings_btn"], use_container_width=True):
-            use_demo = st.toggle(t["use_demo"], value=demo_path.exists())
+            use_demo = st.toggle(t["use_demo"], value=(st.session_state.persisted_raw_df is None and demo_path.exists()))
             uploaded_file = st.file_uploader(t["upload_label"], type=["xlsx", "xls", "csv"])
+            append_mode = st.checkbox(t["append_mode"], value=False)
+            if st.session_state.persisted_raw_df is not None:
+                if st.button(t["clear_uploaded"], use_container_width=True):
+                    st.session_state.persisted_raw_df = None
+                    st.session_state.last_uploaded_sig = None
+                    st.rerun()
             st.download_button(
                 label=t["download_template"],
                 data=_create_blank_template(),
@@ -756,22 +806,39 @@ with top_actions:
                 use_container_width=True,
             )
             st.divider()
-            top_n_choice = st.selectbox(t["top_n_label"], [10, 15, 25, 50, "All"], index=1)
+            top_n_choice = st.selectbox(t["top_n_label"], [15, 25, 50, 100, "All"], index=1)
             top_n_products = None if isinstance(top_n_choice, str) else int(top_n_choice)
             forecast_days = st.select_slider(t["forecast_days"], options=[30, 60, 90], value=30)
             safety_stock_pct = st.slider(t["safety_stock"], min_value=0, max_value=40, value=15, step=5)
+            lead_time_days = st.slider(t["lead_time"], min_value=0, max_value=14, value=3, step=1)
+            pack_size = st.selectbox(t["pack_size"], [1, 5, 10, 12, 24], index=0)
             evaluate_accuracy = st.toggle(t["eval_acc"], value=False)
 
             col_map_placeholder = st.container()
 
-raw_df = None
+# Persist uploaded file across reruns and support appending new daily files
 if uploaded_file is not None:
-    try:
-        raw_df = load_cached_file(uploaded_file.getvalue(), uploaded_file.name)
-    except Exception as e:
-        st.error(f"Could not read file: {e}")
+    sig = f"{uploaded_file.name}:{uploaded_file.size}"
+    if sig != st.session_state.last_uploaded_sig:
+        try:
+            new_df = load_cached_file(uploaded_file.getvalue(), uploaded_file.name)
+            if append_mode and st.session_state.persisted_raw_df is not None:
+                st.session_state.persisted_raw_df = pd.concat(
+                    [st.session_state.persisted_raw_df, new_df], ignore_index=True
+                )
+            else:
+                st.session_state.persisted_raw_df = new_df
+            st.session_state.last_uploaded_sig = sig
+        except Exception as e:
+            st.error(f"{t['err_read']}: {e}")
+
+raw_df = None
+if st.session_state.persisted_raw_df is not None and not use_demo:
+    raw_df = st.session_state.persisted_raw_df
 elif use_demo and demo_path.exists():
     raw_df = load_cached_file(demo_path.read_bytes(), demo_path.name)
+elif st.session_state.persisted_raw_df is not None:
+    raw_df = st.session_state.persisted_raw_df
 
 with top_brand:
     st.markdown(
@@ -851,10 +918,16 @@ try:
         )
     has_stock = audit_report["has_stock_data"]
     rec_df = generate_recommendations(
-        meta_df, forecasts, safety_stock_pct=safety_stock_pct, forecast_days=forecast_days, has_stock_data=has_stock
+        meta_df,
+        forecasts,
+        safety_stock_pct=safety_stock_pct,
+        forecast_days=forecast_days,
+        has_stock_data=has_stock,
+        lead_time_days=lead_time_days,
+        pack_size=pack_size,
     )
 except Exception as e:
-    st.error(f"Could not process dataset: {e}")
+    st.error(f"{t['err_process']}: {e}")
     st.stop()
 
 action_col = "action_en" if lang_choice == "English" else "action_si"
@@ -883,7 +956,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Master-detail split workbench
 if st.session_state.active_view == "workbench":
     left_pane, right_pane = st.columns([1.35, 1.0], gap="medium")
 
@@ -896,10 +968,10 @@ if st.session_state.active_view == "workbench":
                     f'<div class="pane-sub">{t["list_hint"]}</div>',
                     unsafe_allow_html=True,
                 )
+            po_df = rec_df[rec_df["order_qty"] > 0][
+                ["product", "current_stock", "predicted_sales", "order_qty", "unit_price", "est_order_cost_lkr", action_col, reason_col]
+            ].copy()
             with h_r:
-                po_df = rec_df[rec_df["order_qty"] > 0][
-                    ["product", "current_stock", "predicted_sales", "order_qty", "unit_price", "est_order_cost_lkr", action_col, reason_col]
-                ].copy()
                 if not po_df.empty:
                     po_df[action_col] = po_df[action_col].apply(_strip_leading_emoji)
                     st.download_button(
@@ -945,7 +1017,7 @@ if st.session_state.active_view == "workbench":
                 filt_df[disp_cols],
                 use_container_width=True,
                 hide_index=True,
-                height=470,
+                height=430,
                 on_select="rerun",
                 selection_mode="single-row",
                 column_config={
@@ -958,6 +1030,9 @@ if st.session_state.active_view == "workbench":
                     "wape_pct": st.column_config.NumberColumn("Err %", format="%.1f%%", width="small"),
                 },
             )
+
+            with st.expander(t["wa_po_title"], expanded=False):
+                st.code(_format_whatsapp_po(po_df, lang_choice, forecast_days), language="markdown")
 
     selected_rows = event.selection.rows if hasattr(event, "selection") else []
     if not filt_df.empty:
@@ -990,19 +1065,21 @@ if st.session_state.active_view == "workbench":
 
             demand_shift = st.slider(t["sim_slider"], min_value=-30, max_value=50, value=0, step=5)
 
-            # Recompute reorder quantity dynamically with safety stock buffer
             curr_stk_val = int(prod_row["current_stock"]) if pd.notna(prod_row["current_stock"]) else 0
             sim_pred = int(round(prod_row["predicted_sales"] * (1 + demand_shift / 100.0)))
-            sim_safety = math.ceil(sim_pred * (safety_stock_pct / 100.0))
-            sim_order = max(0, math.ceil((sim_pred + sim_safety) - curr_stk_val))
+            sim_lead = (sim_pred / max(1, forecast_days)) * max(0, lead_time_days)
+            sim_safety = sim_pred * (safety_stock_pct / 100.0)
+            raw_sim_order = max(0, math.ceil((sim_pred + sim_lead + sim_safety) - curr_stk_val))
+            sim_order = int(math.ceil(raw_sim_order / pack_size) * pack_size) if (raw_sim_order > 0 and pack_size > 1) else raw_sim_order
             sim_cost = sim_order * float(prod_row["unit_price"])
 
             order_diff = sim_order - int(prod_row["order_qty"])
-            diff_txt = f"{order_diff:+d} vs base" if demand_shift != 0 else f"{prod_row['trend_change_pct']:+.1f}% trend"
+            diff_txt = t["delta_vs_base"].format(d=order_diff) if demand_shift != 0 else t["delta_trend"].format(t=prod_row["trend_change_pct"])
+            adj_txt = t["delta_adj"].format(s=demand_shift)
 
             st.markdown(
                 f'<div class="mini-stats">'
-                f'<div class="mini-box"><div class="mini-lbl">{t["mini_demand"].format(d=forecast_days)}</div><div class="mini-val">{sim_pred:,}</div><div class="mini-delta">{demand_shift:+d}% adj.</div></div>'
+                f'<div class="mini-box"><div class="mini-lbl">{t["mini_demand"].format(d=forecast_days)}</div><div class="mini-val">{sim_pred:,}</div><div class="mini-delta">{adj_txt}</div></div>'
                 f'<div class="mini-box"><div class="mini-lbl">{t["mini_order"]}</div><div class="mini-val">{sim_order:,}</div><div class="mini-delta">{diff_txt}</div></div>'
                 f'<div class="mini-box"><div class="mini-lbl">{t["mini_cost"]}</div><div class="mini-val">{f"{sim_cost:,.0f}" if sim_cost > 0 else "—"}</div><div class="mini-delta">LKR</div></div>'
                 f'</div>',
@@ -1015,7 +1092,6 @@ if st.session_state.active_view == "workbench":
                 config={"displayModeBar": False},
             )
 
-# Analytics & budget breakdown
 elif st.session_state.active_view == "analytics":
     c1, c2 = st.columns([1.35, 1], gap="medium")
     with c1:
@@ -1060,7 +1136,6 @@ elif st.session_state.active_view == "analytics":
             },
         )
 
-# Data cleaning audit report
 elif st.session_state.active_view == "audit":
     a_left, a_right = st.columns([1, 1.6], gap="medium")
     with a_left:
@@ -1085,7 +1160,6 @@ elif st.session_state.active_view == "audit":
             st.markdown(f'<div class="pane-title" style="margin-bottom:0.65rem;">{t["raw_sample_title"]}</div>', unsafe_allow_html=True)
             st.dataframe(raw_df.head(20), use_container_width=True, height=340)
 
-# Multilingual inventory assistant
 else:
     api_key = _get_gemini_api_key()
 

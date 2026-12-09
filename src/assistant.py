@@ -1,65 +1,47 @@
-import re
-import time
 import pandas as pd
 from google import genai
 from google.genai import types
 
-FALLBACK_MODELS = [
-    "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-]
 
-
-def _clean_repetition(text: str) -> str:
-    """Remove accidental consecutive duplicate lines or repeated phrases."""
-    if not text:
-        return ""
-    lines = text.splitlines()
-    cleaned_lines = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped and cleaned_lines and stripped == cleaned_lines[-1].strip():
-            continue
-        cleaned_lines.append(line)
-    result = "\n".join(cleaned_lines)
-    result = re.sub(r"(.{20,}?)\1{2,}", r"\1", result)
-    return result.strip()
-
-
-def _build_inventory_context(
+def _build_compact_inventory_context(
     rec_df: pd.DataFrame,
     audit_report: dict,
     forecast_days: int,
     safety_stock_pct: int,
     has_stock: bool,
 ) -> str:
-    total_units = int(rec_df["order_qty"].sum())
-    total_budget = float(rec_df["est_order_cost_lkr"].sum())
+    total_items = len(rec_df)
     urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"]
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"]
+    other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
 
-    lines = [
-        f"Forecast Horizon: Next {forecast_days} days | Safety Stock Buffer: {safety_stock_pct}%",
-        f"Sales Data Range: {audit_report.get('date_range_start')} to {audit_report.get('date_range_end')}",
-        f"Products Analyzed: {len(rec_df)} | Urgent Items: {len(urgent_df)} | Overstocked Items: {len(over_df)}",
-        f"Total Recommended Order Units: {total_units:,} | Estimated Total Budget: LKR {total_budget:,.0f}",
+    # Cap total rows sent to LLM so large catalogs never exceed token limits
+    compact_df = pd.concat([urgent_df, over_df, other_df], ignore_index=True).drop_duplicates(subset=["product"]).head(45)
+
+    summary_lines = [
+        f"Total products analyzed: {total_items}",
+        f"Forecast horizon: {forecast_days} days | Safety stock buffer: {safety_stock_pct}%",
+        f"Urgent reorder items: {len(urgent_df)} | Overstocked items: {len(over_df)}",
+        f"Total recommended order units: {int(rec_df['order_qty'].sum()):,}",
+        f"Total estimated order budget (LKR): {rec_df['est_order_cost_lkr'].sum():,.0f}",
+        f"Sales data date range: {audit_report.get('date_range_start')} to {audit_report.get('date_range_end')}",
         "",
-        "PRODUCT INVENTORY & FORECAST TABLE:",
+        "Key Product Breakdown (Product | Status | Stock | ForecastDemand | OrderQty | UnitPriceLKR | EstCostLKR | CoverDays):",
     ]
 
-    for _, row in rec_df.head(35).iterrows():
-        stock_txt = f"Stock={int(row['current_stock'])}" if has_stock else "Stock=N/A"
-        cover_txt = f"Cover={row['days_of_stock_left']:.0f}d" if has_stock else ""
-        price_txt = f"UnitPrice=LKR {row['unit_price']:,.0f}" if row["unit_price"] > 0 else "UnitPrice=N/A"
-        cost_txt = f"OrderCost=LKR {row['est_order_cost_lkr']:,.0f}" if row["est_order_cost_lkr"] > 0 else ""
-        lines.append(
-            f"- {row['product']} | Status={row['status_code']} | {stock_txt} | "
-            f"{forecast_days}d_Demand={int(row['predicted_sales'])} | OrderQty={int(row['order_qty'])} | "
-            f"{cover_txt} | {price_txt} | {cost_txt} | Trend={row['trend_change_pct']:+.1f}%"
+    for _, r in compact_df.iterrows():
+        stk_str = str(int(r["current_stock"])) if has_stock else "N/A"
+        cov_str = f"{r['days_of_stock_left']:.0f}d" if has_stock else "N/A"
+        summary_lines.append(
+            f"- {r['product']} | {r['status_code']} | Stock: {stk_str} | "
+            f"Demand: {int(r['predicted_sales'])} | Order: {int(r['order_qty'])} | "
+            f"Price: {r['unit_price']:,.0f} | Cost: {r['est_order_cost_lkr']:,.0f} | Cover: {cov_str}"
         )
 
-    return "\n".join(lines)
+    if total_items > len(compact_df):
+        summary_lines.append(f"... ({total_items - len(compact_df)} additional lower-priority items omitted for brevity)")
+
+    return "\n".join(summary_lines)
 
 
 def ask_inventory_assistant(
@@ -71,85 +53,69 @@ def ask_inventory_assistant(
     forecast_days: int = 30,
     safety_stock_pct: int = 15,
     has_stock: bool = True,
-    reply_language: str = "සිංහල",
+    reply_language: str = "English",
 ) -> str:
     if not api_key or not api_key.strip():
         return (
-            "API Key එක සොයාගත නොහැක. කරුණාකර `.streamlit/secrets.toml` හෝ Streamlit Cloud Secrets වෙත "
-            "`GEMINI_API_KEY` ඇතුළත් කරන්න."
+            "GEMINI_API_KEY සකසා නොමැත. Streamlit Cloud Secrets හෝ .streamlit/secrets.toml වෙත API key එක එක් කරන්න."
+            if reply_language == "සිංහල"
+            else "GEMINI_API_KEY is not configured. Add it to Streamlit Secrets or .streamlit/secrets.toml."
         )
 
-    inventory_context = _build_inventory_context(
+    inventory_context = _build_compact_inventory_context(
         rec_df, audit_report, forecast_days, safety_stock_pct, has_stock
     )
 
-    if "Sinhala" in reply_language or "සිංහල" in reply_language:
+    if reply_language == "සිංහල":
         lang_instruction = (
-            "ALWAYS reply in clear, natural Sri Lankan Sinhala Unicode script (සිංහල අකුරෙන්), "
-            "even if the user writes in Singlish or English. Keep product names and LKR currency values readable."
+            "Respond strictly in clear, natural Sri Lankan Sinhala (සිංහල Unicode). "
+            "Keep product names and LKR numbers accurate."
         )
-    elif "English" in reply_language:
-        lang_instruction = (
-            "ALWAYS reply in clear, concise, professional business English, "
-            "even if the user writes in Sinhala or Singlish."
-        )
+    elif reply_language == "English":
+        lang_instruction = "Respond strictly in clear, professional English."
     else:
         lang_instruction = (
-            "Detect the language/script of the user's latest message and reply in the EXACT SAME style: "
-            "Sinhala script for Sinhala, clean Sri Lankan Singlish for Singlish, or English for English."
+            "Match the language of the user's message (Sinhala Unicode if written in Sinhala, "
+            "Singlish/English if written in Singlish or English)."
         )
 
-    system_instruction = f"""You are ShelfLedger AI, a practical, trustworthy retail inventory advisor for Sri Lankan shop owners.
-
-LANGUAGE RULE (CRITICAL):
-- {lang_instruction}
-
-ACCURACY & HONESTY RULE:
-- Rely ONLY on the live shop inventory & forecast data below.
-- Notice what columns exist: you have UnitPrice (selling/unit price), Stock, Forecasted Demand, OrderQty, and OrderCost. If cost-of-goods/profit margin is NOT in the dataset, honestly mention that profit margin isn't recorded, and instead highlight the highest-revenue / fastest-moving items based on projected demand and unit price!
-- Never repeat sentences or loop text. Keep answers well-structured with bullet points and LKR figures formatted with commas.
-- Provide a thorough, practical, and well-structured explanation (around 350 to 450 words) with clear headings or numbered steps so the shop owner gets actionable business advice.
-    - Include concrete numbers from the data (for example, calculate total tied-up stock value = current_stock * unit_price, suggest exact bundle prices or discount percentages, and explain why each step works).
-    - Always finish every sentence completely and use pure, natural script for the chosen language (never mix random foreign characters like Chinese/Japanese into Sinhala or English replies).
-
-LIVE SHOP DATA:
-{inventory_context}
-"""
+    system_instruction = (
+        "You are StockPulse AI, an inventory and purchasing advisor for a Sri Lankan retail shop. "
+        "Base all numbers, stock levels, order quantities, and LKR budgets strictly on the provided shop data. "
+        "Do not invent products or prices. Keep answers practical, structured with bullet points, and concise (200 to 320 words). "
+        f"{lang_instruction}\n\n"
+        f"CURRENT SHOP INVENTORY DATA:\n{inventory_context}"
+    )
 
     contents = []
     for msg in chat_history[-6:]:
         role = "user" if msg["role"] == "user" else "model"
-        contents.append(
-            types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])])
-        )
-    contents.append(
-        types.Content(role="user", parts=[types.Part.from_text(text=user_message)])
-    )
+        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
     client = genai.Client(api_key=api_key.strip())
-    last_error = ""
+    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
 
-    for model_name in FALLBACK_MODELS:
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.45,
-                        max_output_tokens=8192,
-                    ),
-                )
-                reply_text = _clean_repetition(response.text or "")
-                if reply_text:
-                    return reply_text
-            except Exception as exc:
-                last_error = str(exc)
-                err_lower = last_error.lower()
-                if ("ssl" in err_lower or "eof" in err_lower or "connection" in err_lower or "timeout" in err_lower) and attempt == 0:
-                    time.sleep(1.2)
-                    continue
-                break
+    last_err = None
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.3,
+                    max_output_tokens=8192,
+                ),
+            )
+            if response and response.text:
+                return response.text.strip()
+        except Exception as e:
+            last_err = e
+            continue
 
-    return f"සම්බන්ධතා දෝෂයක් ඇතිවිය (කරුණාකර නැවත උත්සාහ කරන්න): {last_error}"
+    return (
+        f"AI සහායක සම්බන්ධ වීමේ දෝෂයකි: {last_err}"
+        if reply_language == "සිංහල"
+        else f"Assistant connection error: {last_err}"
+    )
