@@ -91,6 +91,31 @@ def _build_compact_inventory_context(
     return "\n".join(summary_lines)
 
 
+def _format_friendly_error(err: Exception | None, reply_language: str) -> str:
+    err_txt = str(err or "").lower()
+    is_si = reply_language == "සිංහල"
+
+    if any(k in err_txt for k in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")):
+        return (
+            "AI සහායක දැනට කාර්යබහුලයි (Free tier සීමාවට ළඟා වී ඇත). කරුණාකර තත්පර 30–60කින් නැවත උත්සාහ කරන්න."
+            if is_si
+            else "The AI assistant is temporarily busy due to API rate limits. Please wait 30–60 seconds and try again."
+        )
+
+    if any(k in err_txt for k in ("401", "403", "api_key_invalid", "invalid api key", "permission_denied")):
+        return (
+            "GEMINI_API_KEY එක වලංගු නැත. Streamlit Secrets හෝ .streamlit/secrets.toml පරීක්ෂා කරන්න."
+            if is_si
+            else "The configured GEMINI_API_KEY is invalid or lacks permission. Please check your Streamlit Secrets."
+        )
+
+    return (
+        "AI සහායක සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න."
+        if is_si
+        else "Temporary connection issue with the AI assistant. Please try again in a moment."
+    )
+
+
 def ask_inventory_assistant(
     api_key: str,
     chat_history: list[dict],
@@ -141,7 +166,7 @@ def ask_inventory_assistant(
     for msg in chat_history[-6:]:
         role = "user" if msg["role"] == "user" else "model"
         contents.append(types.Content(role=role, parts=[types.Part.from_text(text=msg["content"])]))
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
+    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=user_message)]))
 
     client = genai.Client(api_key=api_key.strip())
     models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
@@ -164,8 +189,4 @@ def ask_inventory_assistant(
             last_err = e
             continue
 
-    return (
-        f"AI සහායක සම්බන්ධ වීමේ දෝෂයකි: {last_err}"
-        if reply_language == "සිංහල"
-        else f"Assistant connection error: {last_err}"
-    )
+    return _format_friendly_error(last_err, reply_language)
