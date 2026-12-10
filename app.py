@@ -141,12 +141,15 @@ if st.session_state.pop("force_disable_demo", False):
 def _remove_single_file(file_id: str):
     st.session_state.uploaded_files_store.pop(file_id, None)
     st.session_state.seen_upload_sigs.discard(file_id)
+    st.session_state.pop(f"sel_file_{file_id}", None)
     st.session_state.uploader_key += 1
     st.session_state.chat_messages = []
     st.session_state.pending_prompt = None
 
 
 def _reset_all_data():
+    for fid in list(st.session_state.uploaded_files_store.keys()):
+        st.session_state.pop(f"sel_file_{fid}", None)
     st.session_state.uploaded_files_store = {}
     st.session_state.seen_upload_sigs = set()
     st.session_state.use_demo_toggle = False
@@ -175,14 +178,34 @@ with top_actions:
 
             if st.session_state.uploaded_files_store:
                 file_count = len(st.session_state.uploaded_files_store)
-                st.caption(t["uploaded_files_hdr"].format(n=file_count))
+                sel_count = sum(
+                    1
+                    for fid, item in st.session_state.uploaded_files_store.items()
+                    if st.session_state.get(f"sel_file_{fid}", item.get("selected", True))
+                )
+                hdr_txt = (
+                    f"Uploaded files ({sel_count}/{file_count} selected)"
+                    if lang_choice == "English"
+                    else f"උඩුගත කළ files ({sel_count}/{file_count} තෝරා ඇත)"
+                )
+                st.caption(hdr_txt)
+
                 for fid, f_info in list(st.session_state.uploaded_files_store.items()):
-                    fc_name, fc_del = st.columns([4.2, 1.0], vertical_alignment="center")
+                    fc_chk, fc_name, fc_del = st.columns([0.55, 3.65, 0.85], vertical_alignment="center", gap="small")
+                    with fc_chk:
+                        is_selected = st.checkbox(
+                            f"Select {f_info['name']}",
+                            value=f_info.get("selected", True),
+                            key=f"sel_file_{fid}",
+                            label_visibility="collapsed",
+                        )
+                        st.session_state.uploaded_files_store[fid]["selected"] = is_selected
                     with fc_name:
                         safe_fname = html.escape(f_info["name"])
                         row_lbl = "rows" if lang_choice == "English" else "පේළි"
+                        dim_style = "" if is_selected else ' style="opacity: 0.45;"'
                         st.markdown(
-                            f'<div class="uploaded-file-item">📄 {safe_fname}'
+                            f'<div class="uploaded-file-item"{dim_style}>📄 {safe_fname}'
                             f'<div class="uploaded-file-meta">{f_info["rows"]:,} {row_lbl}</div></div>',
                             unsafe_allow_html=True,
                         )
@@ -195,6 +218,7 @@ with top_actions:
                             on_click=_remove_single_file,
                             args=(fid,),
                         )
+
                 st.button(
                     t["clear_uploaded"],
                     use_container_width=True,
@@ -249,6 +273,7 @@ if uploaded_files:
                     "name": uf.name,
                     "rows": len(new_df),
                     "df": new_df,
+                    "selected": True,
                 }
                 st.session_state.seen_upload_sigs.add(fid)
                 added_any = True
@@ -260,15 +285,17 @@ if uploaded_files:
         st.session_state.pending_prompt = None
         st.rerun()
 
+selected_dfs = [
+    item["df"]
+    for item in st.session_state.uploaded_files_store.values()
+    if item.get("selected", True)
+]
+
 raw_df = None
-if st.session_state.uploaded_files_store and not use_demo:
-    stored_dfs = [item["df"] for item in st.session_state.uploaded_files_store.values()]
-    raw_df = stored_dfs[0] if len(stored_dfs) == 1 else pd.concat(stored_dfs, ignore_index=True)
-elif use_demo and demo_path.exists():
+if use_demo and demo_path.exists():
     raw_df = load_cached_file(demo_path.read_bytes(), demo_path.name)
-elif st.session_state.uploaded_files_store:
-    stored_dfs = [item["df"] for item in st.session_state.uploaded_files_store.values()]
-    raw_df = stored_dfs[0] if len(stored_dfs) == 1 else pd.concat(stored_dfs, ignore_index=True)
+elif selected_dfs:
+    raw_df = selected_dfs[0] if len(selected_dfs) == 1 else pd.concat(selected_dfs, ignore_index=True)
 
 with top_brand:
     st.markdown(
@@ -317,7 +344,7 @@ with n4:
         st.session_state.active_view = "assistant"
         st.rerun()
 with n_reset:
-    if raw_df is not None:
+    if raw_df is not None or st.session_state.uploaded_files_store:
         st.button(
             t["reset_data_btn"],
             use_container_width=True,
@@ -326,7 +353,15 @@ with n_reset:
         )
 
 if raw_df is None:
-    st.info(t["no_data_info"])
+    if st.session_state.uploaded_files_store:
+        msg = (
+            "Tick at least one file inside 'Upload & Settings' to start analyzing."
+            if lang_choice == "English"
+            else "විශ්ලේෂණය ආරම්භ කිරීමට 'File Upload සහ සැකසුම්' තුළින් අවම වශයෙන් එක් file එකක්වත් තෝරන්න (✓)."
+        )
+        st.info(msg)
+    else:
+        st.info(t["no_data_info"])
     st.stop()
 
 cols = list(raw_df.columns)
