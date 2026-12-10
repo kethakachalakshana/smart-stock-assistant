@@ -94,6 +94,22 @@ div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]) > div,
     }
 }
 
+.uploaded-file-item {
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid rgba(55, 65, 81, 0.85);
+    border-radius: 8px;
+    padding: 0.38rem 0.6rem;
+    font-size: 0.78rem;
+    color: #E5E7EB;
+    line-height: 1.3;
+    word-break: break-word;
+}
+.uploaded-file-meta {
+    font-size: 0.69rem;
+    color: #34D399;
+    font-weight: 600;
+}
+
 .block-container {
     padding-top: 2.6rem !important;
     padding-bottom: 2.5rem !important;
@@ -394,9 +410,10 @@ TEXT = {
         "settings_btn": "Upload & Settings",
         "export_btn": "Export PO",
         "export_table_btn": "Export",
-        "upload_label": "Upload sales file (.xlsx, .csv)",
-        "append_mode": "Append to existing uploaded data",
-        "clear_uploaded": "Clear uploaded data",
+        "upload_label": "Upload sales files (.xlsx, .csv)",
+        "uploaded_files_hdr": "Uploaded files ({n})",
+        "delete_file_help": "Delete this file",
+        "clear_uploaded": "Delete all uploaded files",
         "use_demo": "Use sample shop dataset",
         "download_template": "Blank Excel template",
         "col_map_header": "Column mapping",
@@ -449,7 +466,7 @@ TEXT = {
         "delta_adj": "{s:+d}% adj.",
         "search_placeholder": "Search product...",
         "sim_slider": "What-if demand change (%)",
-        "no_data_info": "Click 'Upload & Settings' in the top right to upload a sales file or enable the sample dataset.",
+        "no_data_info": "Click 'Upload & Settings' in the top right to upload sales files or enable the sample dataset.",
         "empty_rec_warn": "No valid sales records remained after cleaning. Please check your Date, Product, and Quantity column mapping.",
         "err_read": "Could not read uploaded file",
         "err_process": "Could not process dataset",
@@ -498,9 +515,10 @@ TEXT = {
         "settings_btn": "File Upload සහ සැකසුම්",
         "export_btn": "ඇණවුම බාගන්න",
         "export_table_btn": "බාගන්න",
-        "upload_label": "විකුණුම් file එක (.xlsx, .csv)",
-        "append_mode": "පෙර දැමූ දත්තවලට අලුත් file එක එකතු කරන්න",
-        "clear_uploaded": "Saved දත්ත මකන්න",
+        "upload_label": "විකුණුම් files දාන්න (.xlsx, .csv)",
+        "uploaded_files_hdr": "උඩුගත කළ files ({n})",
+        "delete_file_help": "මෙම file එක ඉවත් කරන්න",
+        "clear_uploaded": "සියලුම files මකන්න",
         "use_demo": "නියැදි කඩේ දත්ත භාවිතා කරන්න",
         "download_template": "හිස් Excel ආකෘතිය",
         "col_map_header": "තීරු ගැලපීම (Column mapping)",
@@ -553,7 +571,7 @@ TEXT = {
         "delta_adj": "{s:+d}% වෙනස",
         "search_placeholder": "භාණ්ඩයේ නමින් සොයන්න...",
         "sim_slider": "ඉල්ලුම වෙනස් වීම අත්හදා බලන්න (%)",
-        "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර file එකක් දාන්න.",
+        "no_data_info": "ආරම්භ කිරීමට දකුණු පැත්තේ උඩ 'File Upload සහ සැකසුම්' click කර files දාන්න.",
         "empty_rec_warn": "පිරිසිදු කිරීමෙන් පසු වලංගු විකුණුම් දත්ත හමු නොවීය. කරුණාකර Date, Product, සහ Quantity තීරු ගැලපීම පරීක්ෂා කරන්න.",
         "err_read": "File එක කියවීමට නොහැකි විය",
         "err_process": "දත්ත සැකසීමේ දෝෂයකි",

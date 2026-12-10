@@ -1,3 +1,4 @@
+import html
 import io
 import math
 import os
@@ -125,19 +126,27 @@ if "chat_turns_used" not in st.session_state:
     st.session_state.chat_turns_used = 0
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
-if "persisted_raw_df" not in st.session_state:
-    st.session_state.persisted_raw_df = None
-if "last_uploaded_sig" not in st.session_state:
-    st.session_state.last_uploaded_sig = None
+if "uploaded_files_store" not in st.session_state:
+    st.session_state.uploaded_files_store = {}
+if "seen_upload_sigs" not in st.session_state:
+    st.session_state.seen_upload_sigs = set()
 if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
 if "use_demo_toggle" not in st.session_state:
     st.session_state.use_demo_toggle = demo_path.exists()
 
 
+def _remove_single_file(file_id: str):
+    st.session_state.uploaded_files_store.pop(file_id, None)
+    st.session_state.seen_upload_sigs.discard(file_id)
+    st.session_state.uploader_key += 1
+    st.session_state.chat_messages = []
+    st.session_state.pending_prompt = None
+
+
 def _reset_all_data():
-    st.session_state.persisted_raw_df = None
-    st.session_state.last_uploaded_sig = None
+    st.session_state.uploaded_files_store = {}
+    st.session_state.seen_upload_sigs = set()
     st.session_state.use_demo_toggle = False
     st.session_state.uploader_key += 1
     st.session_state.chat_messages = []
@@ -155,19 +164,42 @@ with top_actions:
     with act_c1:
         with st.popover(t["settings_btn"], use_container_width=True):
             use_demo = st.toggle(t["use_demo"], key="use_demo_toggle")
-            uploaded_file = st.file_uploader(
+            uploaded_files = st.file_uploader(
                 t["upload_label"],
                 type=["xlsx", "xls", "csv"],
+                accept_multiple_files=True,
                 key=f"sales_uploader_{st.session_state.uploader_key}",
             )
-            append_mode = st.checkbox(t["append_mode"], value=False)
-            if st.session_state.persisted_raw_df is not None:
+
+            if st.session_state.uploaded_files_store:
+                file_count = len(st.session_state.uploaded_files_store)
+                st.caption(t["uploaded_files_hdr"].format(n=file_count))
+                for fid, f_info in list(st.session_state.uploaded_files_store.items()):
+                    fc_name, fc_del = st.columns([4.2, 1.0], vertical_alignment="center")
+                    with fc_name:
+                        safe_fname = html.escape(f_info["name"])
+                        row_lbl = "rows" if lang_choice == "English" else "පේළි"
+                        st.markdown(
+                            f'<div class="uploaded-file-item">📄 {safe_fname}'
+                            f'<div class="uploaded-file-meta">{f_info["rows"]:,} {row_lbl}</div></div>',
+                            unsafe_allow_html=True,
+                        )
+                    with fc_del:
+                        st.button(
+                            "✕",
+                            key=f"del_file_{fid}",
+                            help=t["delete_file_help"],
+                            use_container_width=True,
+                            on_click=_remove_single_file,
+                            args=(fid,),
+                        )
                 st.button(
                     t["clear_uploaded"],
                     use_container_width=True,
                     on_click=_reset_all_data,
                     key="popover_clear_btn",
                 )
+
             st.download_button(
                 label=t["download_template"],
                 data=create_blank_template(),
@@ -204,33 +236,37 @@ with top_actions:
 
             col_map_placeholder = st.container()
 
-if uploaded_file is not None:
-    sig = f"{uploaded_file.name}:{uploaded_file.size}"
-    if sig != st.session_state.last_uploaded_sig:
-        try:
-            new_df = load_cached_file(uploaded_file.getvalue(), uploaded_file.name)
-            if append_mode and st.session_state.persisted_raw_df is not None:
-                st.session_state.persisted_raw_df = pd.concat(
-                    [st.session_state.persisted_raw_df, new_df], ignore_index=True
-                )
-            else:
-                st.session_state.persisted_raw_df = new_df
-            st.session_state.last_uploaded_sig = sig
-        except Exception as e:
-            st.error(f"{t['err_read']}: {e}")
-elif not append_mode and st.session_state.persisted_raw_df is not None:
-    st.session_state.persisted_raw_df = None
-    st.session_state.last_uploaded_sig = None
-    st.session_state.chat_messages = []
-    st.session_state.pending_prompt = None
+if uploaded_files:
+    added_any = False
+    for uf in uploaded_files:
+        fid = f"{uf.name}:{uf.size}"
+        if fid not in st.session_state.seen_upload_sigs:
+            try:
+                new_df = load_cached_file(uf.getvalue(), uf.name)
+                st.session_state.uploaded_files_store[fid] = {
+                    "name": uf.name,
+                    "rows": len(new_df),
+                    "df": new_df,
+                }
+                st.session_state.seen_upload_sigs.add(fid)
+                added_any = True
+            except Exception as e:
+                st.error(f"{t['err_read']} ({uf.name}): {e}")
+    if added_any:
+        st.session_state.use_demo_toggle = False
+        st.session_state.chat_messages = []
+        st.session_state.pending_prompt = None
+        st.rerun()
 
 raw_df = None
-if st.session_state.persisted_raw_df is not None and not use_demo:
-    raw_df = st.session_state.persisted_raw_df
+if st.session_state.uploaded_files_store and not use_demo:
+    stored_dfs = [item["df"] for item in st.session_state.uploaded_files_store.values()]
+    raw_df = stored_dfs[0] if len(stored_dfs) == 1 else pd.concat(stored_dfs, ignore_index=True)
 elif use_demo and demo_path.exists():
     raw_df = load_cached_file(demo_path.read_bytes(), demo_path.name)
-elif st.session_state.persisted_raw_df is not None:
-    raw_df = st.session_state.persisted_raw_df
+elif st.session_state.uploaded_files_store:
+    stored_dfs = [item["df"] for item in st.session_state.uploaded_files_store.values()]
+    raw_df = stored_dfs[0] if len(stored_dfs) == 1 else pd.concat(stored_dfs, ignore_index=True)
 
 with top_brand:
     st.markdown(
@@ -293,7 +329,7 @@ if raw_df is None:
 
 cols = list(raw_df.columns)
 with col_map_placeholder:
-    with st.expander(t["col_map_header"], expanded=(uploaded_file is not None)):
+    with st.expander(t["col_map_header"], expanded=bool(uploaded_files)):
         col_date = st.selectbox(t["col_date"], cols, index=_guess_column_index(cols, ["date", "day", "time", "invoice"], 0))
         col_prod = st.selectbox(t["col_prod"], cols, index=_guess_column_index(cols, ["item", "product", "desc", "sub-category", "sku", "name"], 1))
         col_qty = st.selectbox(t["col_qty"], cols, index=_guess_column_index(cols, ["qty", "quantity", "sales", "sold", "units"], 2))
