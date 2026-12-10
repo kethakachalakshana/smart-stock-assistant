@@ -61,15 +61,37 @@ section[data-testid="stSidebar"] {
     display: none !important;
 }
 
-/* Keep Upload & Settings popover at a fixed, clean width even when warning text shows */
+/* Lock Upload & Settings popover width so warning captions wrap cleanly without stretching */
+div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]),
+div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]) > div,
 [data-testid="stPopoverBody"] {
     width: 340px !important;
-    max-width: 92vw !important;
+    min-width: 340px !important;
+    max-width: 340px !important;
+    box-sizing: border-box !important;
+}
+[data-testid="stPopoverBody"] [data-testid="stVerticalBlock"],
+[data-testid="stPopoverBody"] [data-testid="stElementContainer"],
+[data-testid="stPopoverBody"] [data-testid="stMarkdownContainer"],
+[data-testid="stPopoverBody"] [data-testid="stCaptionContainer"],
+[data-testid="stPopoverBody"] [data-testid="stFileUploader"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
 }
 [data-testid="stPopoverBody"] [data-testid="stCaptionContainer"] p {
     white-space: normal !important;
     word-break: break-word !important;
     line-height: 1.4 !important;
+}
+@media (max-width: 420px) {
+    div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]),
+    div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]) > div,
+    [data-testid="stPopoverBody"] {
+        width: 92vw !important;
+        min-width: 92vw !important;
+        max-width: 92vw !important;
+    }
 }
 
 .block-container {
