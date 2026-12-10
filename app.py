@@ -395,12 +395,13 @@ TEXT = {
         "nav_analytics": "Analytics & Charts",
         "nav_audit": "Data Quality",
         "nav_assistant": "Ask Assistant",
+        "reset_data_btn": "Clear Data",
         "settings_btn": "Upload & Settings",
         "export_btn": "Export PO",
         "export_table_btn": "Export",
         "upload_label": "Upload sales file (.xlsx, .csv)",
         "append_mode": "Append to existing uploaded data",
-        "clear_uploaded": "Clear saved upload",
+        "clear_uploaded": "Clear uploaded data",
         "use_demo": "Use sample shop dataset",
         "download_template": "Blank Excel template",
         "col_map_header": "Column mapping",
@@ -498,6 +499,7 @@ TEXT = {
         "nav_analytics": "විශ්ලේෂණ ප්‍රස්තාර",
         "nav_audit": "දත්ත පරීක්ෂාව",
         "nav_assistant": "AI සහායක",
+        "reset_data_btn": "දත්ත ඉවත් කරන්න",
         "settings_btn": "File Upload සහ සැකසුම්",
         "export_btn": "ඇණවුම බාගන්න",
         "export_table_btn": "බාගන්න",
@@ -1010,6 +1012,8 @@ def build_budget_donut_chart(rec_df: pd.DataFrame, lang: str) -> go.Figure:
     return fig
 
 
+demo_path = Path(__file__).resolve().parent / "data" / "lanka_shop_messy_sales.xlsx"
+
 if "lang" not in st.session_state:
     st.session_state.lang = "English"
 if "active_view" not in st.session_state:
@@ -1024,8 +1028,20 @@ if "persisted_raw_df" not in st.session_state:
     st.session_state.persisted_raw_df = None
 if "last_uploaded_sig" not in st.session_state:
     st.session_state.last_uploaded_sig = None
+if "uploader_key" not in st.session_state:
+    st.session_state.uploader_key = 0
+if "use_demo_toggle" not in st.session_state:
+    st.session_state.use_demo_toggle = demo_path.exists()
 
-demo_path = Path(__file__).resolve().parent / "data" / "lanka_shop_messy_sales.xlsx"
+
+def _reset_all_data():
+    st.session_state.persisted_raw_df = None
+    st.session_state.last_uploaded_sig = None
+    st.session_state.use_demo_toggle = False
+    st.session_state.uploader_key += 1
+    st.session_state.chat_messages = []
+    st.session_state.pending_prompt = None
+
 
 top_brand, top_spacer, top_actions = st.columns([2.2, 0.8, 1.6], vertical_alignment="center")
 
@@ -1037,14 +1053,20 @@ with top_actions:
 
     with act_c1:
         with st.popover(t["settings_btn"], use_container_width=True):
-            use_demo = st.toggle(t["use_demo"], value=(st.session_state.persisted_raw_df is None and demo_path.exists()))
-            uploaded_file = st.file_uploader(t["upload_label"], type=["xlsx", "xls", "csv"])
+            use_demo = st.toggle(t["use_demo"], key="use_demo_toggle")
+            uploaded_file = st.file_uploader(
+                t["upload_label"],
+                type=["xlsx", "xls", "csv"],
+                key=f"sales_uploader_{st.session_state.uploader_key}",
+            )
             append_mode = st.checkbox(t["append_mode"], value=False)
             if st.session_state.persisted_raw_df is not None:
-                if st.button(t["clear_uploaded"], use_container_width=True):
-                    st.session_state.persisted_raw_df = None
-                    st.session_state.last_uploaded_sig = None
-                    st.rerun()
+                st.button(
+                    t["clear_uploaded"],
+                    use_container_width=True,
+                    on_click=_reset_all_data,
+                    key="popover_clear_btn",
+                )
             st.download_button(
                 label=t["download_template"],
                 data=_create_blank_template(),
@@ -1095,6 +1117,11 @@ if uploaded_file is not None:
             st.session_state.last_uploaded_sig = sig
         except Exception as e:
             st.error(f"{t['err_read']}: {e}")
+elif not append_mode and st.session_state.persisted_raw_df is not None:
+    st.session_state.persisted_raw_df = None
+    st.session_state.last_uploaded_sig = None
+    st.session_state.chat_messages = []
+    st.session_state.pending_prompt = None
 
 raw_df = None
 if st.session_state.persisted_raw_df is not None and not use_demo:
@@ -1117,7 +1144,7 @@ with top_brand:
 
 st.markdown('<div class="top-divider"></div>', unsafe_allow_html=True)
 
-n1, n2, n3, n4, n_fill = st.columns([1.15, 1.15, 1.0, 1.1, 1.6])
+n1, n2, n3, n4, n_spacer, n_reset = st.columns([1.15, 1.15, 1.0, 1.1, 0.65, 0.95])
 with n1:
     if st.button(
         t["nav_workbench"],
@@ -1150,6 +1177,14 @@ with n4:
     ):
         st.session_state.active_view = "assistant"
         st.rerun()
+with n_reset:
+    if raw_df is not None:
+        st.button(
+            t["reset_data_btn"],
+            use_container_width=True,
+            on_click=_reset_all_data,
+            key="nav_clear_data_btn",
+        )
 
 if raw_df is None:
     st.info(t["no_data_info"])
