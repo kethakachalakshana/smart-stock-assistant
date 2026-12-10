@@ -414,6 +414,7 @@ TEXT = {
         "opt_none_forecast": "(None - Forecast Only)",
         "opt_none": "(None)",
         "top_n_label": "Products to analyze",
+        "top_n_all_warn": "Analyzing 'All' products on large files can take longer on cloud hosting. For faster results, choose 20–50 products.",
         "forecast_days": "Forecast period (days)",
         "safety_stock": "Safety stock buffer (%)",
         "lead_time": "Supplier lead time (days)",
@@ -516,6 +517,7 @@ TEXT = {
         "opt_none_forecast": "(නැත - අනාවැකිය පමණයි)",
         "opt_none": "(නැත)",
         "top_n_label": "විශ්ලේෂණය කරන භාණ්ඩ ගණන",
+        "top_n_all_warn": "ලොකු files වල 'All' (සියලුම භාණ්ඩ) තේරූ විට විශ්ලේෂණයට වැඩි වෙලාවක් ගතවිය හැක. ඉක්මන් ප්‍රතිඵල සඳහා භාණ්ඩ 20–50 අතර තෝරන්න.",
         "forecast_days": "අනාවැකි කාලසීමාව (දින)",
         "safety_stock": "ආරක්ෂිත තොගය (%)",
         "lead_time": "බඩු ලැබීමට ගතවන දින (Lead Time)",
@@ -1051,7 +1053,9 @@ with top_actions:
                 use_container_width=True,
             )
             st.divider()
-            top_n_choice = st.selectbox(t["top_n_label"], [15, 25, 50, 100, "All"], index=2)
+            top_n_choice = st.selectbox(t["top_n_label"], [15, 20, 30, 50, 100, "All"], index=1)
+            if top_n_choice == "All":
+                st.caption(f"⚠️ {t['top_n_all_warn']}")
             top_n_products = None if isinstance(top_n_choice, str) else int(top_n_choice)
             forecast_days = st.select_slider(t["forecast_days"], options=[30, 60, 90], value=30)
             safety_stock_pct = st.slider(t["safety_stock"], min_value=0, max_value=40, value=15, step=5)
