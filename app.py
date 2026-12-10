@@ -134,6 +134,8 @@ if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
 if "use_demo_toggle" not in st.session_state:
     st.session_state.use_demo_toggle = demo_path.exists()
+if st.session_state.pop("force_disable_demo", False):
+    st.session_state.use_demo_toggle = False
 
 
 def _remove_single_file(file_id: str):
@@ -253,7 +255,7 @@ if uploaded_files:
             except Exception as e:
                 st.error(f"{t['err_read']} ({uf.name}): {e}")
     if added_any:
-        st.session_state.use_demo_toggle = False
+        st.session_state.force_disable_demo = True
         st.session_state.chat_messages = []
         st.session_state.pending_prompt = None
         st.rerun()
