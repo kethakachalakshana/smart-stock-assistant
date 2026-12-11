@@ -285,17 +285,29 @@ if uploaded_files:
         st.session_state.pending_prompt = None
         st.rerun()
 
-selected_dfs = [
-    item["df"]
+selected_items = [
+    item
     for item in st.session_state.uploaded_files_store.values()
     if item.get("selected", True)
 ]
 
 raw_df = None
+schema_mismatch = False
 if use_demo and demo_path.exists():
     raw_df = load_cached_file(demo_path.read_bytes(), demo_path.name)
-elif selected_dfs:
-    raw_df = selected_dfs[0] if len(selected_dfs) == 1 else pd.concat(selected_dfs, ignore_index=True)
+elif selected_items:
+    if len(selected_items) == 1:
+        raw_df = selected_items[0]["df"]
+    else:
+        col_sets = [
+            {str(c).strip().lower() for c in item["df"].columns}
+            for item in selected_items
+        ]
+        common_cols = set.intersection(*col_sets)
+        if len(common_cols) < 3:
+            schema_mismatch = True
+        else:
+            raw_df = pd.concat([item["df"] for item in selected_items], ignore_index=True)
 
 with top_brand:
     st.markdown(
@@ -351,6 +363,22 @@ with n_reset:
             on_click=_reset_all_data,
             key="nav_clear_data_btn",
         )
+
+if schema_mismatch:
+    file_names_str = ", ".join(f"`{item['name']}`" for item in selected_items)
+    if lang_choice == "English":
+        st.warning(
+            f"**Column mismatch across selected files:** {file_names_str} have different column formats and cannot be combined into one analysis.\n\n"
+            "• To analyze different datasets separately, open **Upload & Settings** and tick **only one file** at a time.\n"
+            "• Multi-file selection is designed for combining files with matching columns (e.g., Jan + Feb POS exports from the same shop)."
+        )
+    else:
+        st.warning(
+            f"**තෝරාගත් files වල තීරු (Columns) නොගැලපේ:** {file_names_str} වල තීරු නම් එකිනෙකට වෙනස් නිසා ඒවා එකට එකතු කර විශ්ලේෂණය කළ නොහැක.\n\n"
+            "• වෙනස් datasets බැලීමට **File Upload සහ සැකසුම්** විවෘත කර වරකට **එක් file එකක් පමණක්** tick (✓) කරන්න.\n"
+            "• Files කිහිපයක් එකවර තේරීම සුදුසු වන්නේ එකම කඩේ සමාන තීරු සහිත මාසික files (උදා: ජනවාරි + පෙබරවාරි) එකතු කිරීමටයි."
+        )
+    st.stop()
 
 if raw_df is None:
     if st.session_state.uploaded_files_store:
