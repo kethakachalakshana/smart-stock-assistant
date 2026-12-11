@@ -11,8 +11,18 @@ import pandas as pd
 from google import genai
 from google.genai import types
 
-# Caches for discovered models, last working model, permanent 404s, temporary rate-limit cooldowns, and fast repeat replies
-_DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
+# Fast prioritized Flash models (skips slow models.list() network call on cold start)
+_FAST_GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+# Strict latency budget so visitors never wait 20-30s
+_MAX_TOTAL_WAIT_SEC = 10.0
+_PER_MODEL_TIMEOUT_SEC = 7.0
+_COOLDOWN_SEC = 120.0
+
 _WORKING_MODEL_CACHE: dict[str, str] = {}
 _DEAD_MODELS: set[str] = set()
 _MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
@@ -56,7 +66,7 @@ def _run_with_timeout(fn, timeout_sec: float):
         return future.result(timeout=timeout_sec)
     except FuturesTimeoutError as exc:
         future.cancel()
-        raise TimeoutError(f"Timed out after {int(timeout_sec)}s") from exc
+        raise TimeoutError(f"Timed out after {timeout_sec:.1f}s") from exc
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -84,7 +94,7 @@ def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> 
         mask |= prod_lower.str.contains(re.escape(tok), regex=True, na=False)
         mask |= sup_lower.str.contains(re.escape(tok), regex=True, na=False)
 
-    return rec_df[mask].head(15)
+    return rec_df[mask].head(12)
 
 
 def _build_compact_inventory_context(
@@ -102,12 +112,12 @@ def _build_compact_inventory_context(
     matched_df = _extract_query_matched_products(rec_df, user_message)
     urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"].copy()
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
-    other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(20)
+    other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(15)
 
     compact_df = (
         pd.concat([matched_df, urgent_df, over_df, other_df], ignore_index=True)
         .drop_duplicates(subset=["product"])
-        .head(40)
+        .head(30)
     )
 
     has_supplier = bool(audit_report.get("has_supplier_data", False)) and ("supplier" in rec_df.columns)
@@ -162,7 +172,7 @@ def _build_compact_inventory_context(
                 ord_df.groupby("supplier", as_index=False)
                 .agg(items=("product", "count"), units=("order_qty", "sum"), cost=("est_order_cost_lkr", "sum"))
                 .sort_values("cost", ascending=False)
-                .head(15)
+                .head(12)
             )
             sup_parts = [
                 f"{r['supplier']} ({int(r['items'])} items, {int(r['units']):,} units, LKR {float(r['cost']):,.0f})"
@@ -212,78 +222,6 @@ def _build_compact_inventory_context(
     return "\n".join(summary_lines)
 
 
-def _discover_available_models(client: genai.Client, cache_key: str) -> list[str]:
-    if cache_key in _DISCOVERED_MODELS_CACHE:
-        cached = [m for m in _DISCOVERED_MODELS_CACHE[cache_key] if m not in _DEAD_MODELS]
-        if cached:
-            return cached
-
-    preferred = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
-        "gemini-flash-latest",
-    ]
-    skip_keywords = (
-        "embedding", "imagen", "image", "veo", "tts", "audio", "live",
-        "robotics", "computer-use", "deep-research", "thinking", "aqa", "gemma",
-        "1.5-", "1.0-", "pro", "001", "tuning",
-    )
-
-    discovered: list[str] = []
-    try:
-        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=8.0)
-        for m in raw_models:
-            name = getattr(m, "name", "") or ""
-            short_name = name.replace("models/", "").strip()
-            lower_n = short_name.lower()
-            if not short_name or "gemini" not in lower_n or "flash" not in lower_n:
-                continue
-            if any(skip in lower_n for skip in skip_keywords):
-                continue
-            actions = (
-                getattr(m, "supported_actions", None)
-                or getattr(m, "supported_generation_methods", None)
-                or []
-            )
-            if actions and "generateContent" not in actions:
-                continue
-            discovered.append(short_name)
-    except Exception:
-        pass
-
-    ordered: list[str] = []
-    for p in preferred:
-        if p in discovered and p not in ordered and p not in _DEAD_MODELS:
-            ordered.append(p)
-
-    stable_flash = sorted(
-        [
-            d for d in discovered
-            if "lite" not in d.lower()
-            and not any(tag in d.lower() for tag in ("preview", "exp"))
-            and d not in ordered
-            and d not in _DEAD_MODELS
-        ],
-        reverse=True,
-    )
-    ordered.extend(stable_flash)
-
-    other_flash = sorted(
-        [d for d in discovered if d not in ordered and d not in _DEAD_MODELS],
-        reverse=True,
-    )
-    ordered.extend(other_flash)
-
-    if ordered:
-        final_list = ordered[:6]
-        _DISCOVERED_MODELS_CACHE[cache_key] = final_list
-        return final_list
-
-    return [p for p in preferred if p not in _DEAD_MODELS]
-
-
 def _is_transient_error(err: Exception | None) -> bool:
     if isinstance(err, TimeoutError):
         return True
@@ -312,9 +250,8 @@ def _build_gen_config(system_instruction: str, model_name: str, use_thinking_cap
     kwargs = {
         "system_instruction": system_instruction,
         "temperature": 0.2,
-        "max_output_tokens": 8192,
+        "max_output_tokens": 3072,
     }
-    # Disable thinking overhead on gemini-2.5-flash so replies stay fast (2-4s) and never truncate Sinhala output
     if (
         use_thinking_cap
         and "2.5" in model_name
@@ -351,47 +288,47 @@ def _call_groq_backup(
     system_instruction: str,
     chat_history: list[dict],
     user_message: str,
+    timeout_sec: float = 5.0,
 ) -> str | None:
     groq_key = _get_optional_secret("GROQ_API_KEY")
-    if not groq_key:
+    if not groq_key or timeout_sec < 2.0:
         return None
 
     messages = [{"role": "system", "content": system_instruction}]
     for msg in chat_history[-4:]:
         content = str(msg.get("content", "")).strip()
-        if not content or msg.get("is_notice") or "කාර්යබහුලයි" in content or "temporarily busy" in content.lower():
+        if not content or msg.get("is_notice"):
             continue
         role = "user" if msg.get("role") == "user" else "assistant"
         messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": user_message})
 
-    for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
-        payload = json.dumps({
-            "model": model_name,
-            "messages": messages,
-            "temperature": 0.2,
-            "max_tokens": 4096,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.groq.com/openai/v1/chat/completions",
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {groq_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "StockPulse/1.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=18) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                choices = data.get("choices") or []
-                if choices:
-                    txt = str(choices[0].get("message", {}).get("content", "")).strip()
-                    if txt:
-                        return txt
-        except Exception:
-            continue
+    payload = json.dumps({
+        "model": "llama-3.3-70b-versatile",
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": 2048,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {groq_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "StockPulse/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            if choices:
+                txt = str(choices[0].get("message", {}).get("content", "")).strip()
+                if txt:
+                    return txt
+    except Exception:
+        pass
     return None
 
 
@@ -422,7 +359,7 @@ def _build_local_data_fallback(
     has_stock: bool,
     reply_language: str,
 ) -> str:
-    """Seamless deterministic fallback using exact rec_df numbers when cloud AI APIs are momentarily unavailable."""
+    """Instant deterministic fallback using exact rec_df numbers."""
     msg_low = (user_message or "").lower()
     has_si_chars = bool(re.search(r"[\u0D80-\u0DFF]", user_message or ""))
     is_si = (reply_language == "සිංහල") or (reply_language == "Auto" and has_si_chars)
@@ -600,7 +537,7 @@ def _build_local_data_fallback(
             )
         return "\n".join(lines)
 
-    # 5. General shop overview (including top sellers)
+    # 5. General shop overview
     top_demand = rec_df.nlargest(8, "predicted_sales")
     tot_units = int(rec_df["order_qty"].sum())
     tot_budget = float(rec_df["est_order_cost_lkr"].sum())
@@ -637,6 +574,7 @@ def ask_inventory_assistant(
     has_stock: bool = True,
     reply_language: str = "English",
 ) -> str:
+    deadline = time.monotonic() + _MAX_TOTAL_WAIT_SEC
     api_keys = _parse_api_keys(api_key)
     inventory_context = _build_compact_inventory_context(
         rec_df,
@@ -648,7 +586,7 @@ def ask_inventory_assistant(
     )
 
     clean_history = []
-    for msg in chat_history[-6:]:
+    for msg in chat_history[-4:]:
         c_txt = str(msg.get("content", "")).strip()
         if not c_txt or msg.get("is_notice"):
             continue
@@ -683,7 +621,7 @@ def ask_inventory_assistant(
         "Use UnitCost (wholesale cost) for purchase order budgets; mention SellPrice only if asked about retail price or margins. "
         "When PerishableCap is listed for an item, note that its order quantity is intentionally capped to avoid spoilage. "
         "When supplier names are available, group or filter purchase orders by supplier if requested. "
-        "Keep answers concise and complete: if more than 10 items match, list the top 8-10 highest-priority items and summarize the rest so the response never gets cut off. "
+        "Keep answers concise and complete: if more than 8 items match, list the top 8 highest-priority items and summarize the rest. "
         "Do not invent products, suppliers, or prices. "
         f"{lang_instruction}\n\n"
         f"CURRENT SHOP INVENTORY DATA:\n{inventory_context}"
@@ -701,53 +639,52 @@ def ask_inventory_assistant(
         _RESPONSE_CACHE[cache_sig] = reply_text
         return reply_text
 
-    # Layer 1: Gemini API with multi-key rotation, zero-thinking speed mode, and cooldown fallback
-    saw_transient = False
+    # Layer 1: Fast Gemini pass (strictly capped at _MAX_TOTAL_WAIT_SEC, max 2 models)
     for clean_key in api_keys:
+        if deadline - time.monotonic() < 2.0:
+            break
+
         client = genai.Client(api_key=clean_key)
         cache_key = clean_key[-8:]
-        base_models = _discover_available_models(client, cache_key)
 
-        models_to_try = [m for m in base_models if m not in _DEAD_MODELS]
+        models_to_try = [m for m in _FAST_GEMINI_MODELS if m not in _DEAD_MODELS]
         cached_winner = _WORKING_MODEL_CACHE.get(cache_key)
-        if cached_winner and cached_winner not in _DEAD_MODELS:
+        if cached_winner and cached_winner in models_to_try:
             models_to_try = [cached_winner] + [m for m in models_to_try if m != cached_winner]
 
         now = time.time()
         ready_models = [m for m in models_to_try if _MODEL_COOLDOWN_UNTIL.get(f"{cache_key}:{m}", 0.0) <= now]
-        cooling_models = [m for m in models_to_try if m not in ready_models]
-        ordered_candidates = (ready_models + cooling_models)[:5]
+        if not ready_models:
+            continue
 
-        key_invalid = False
-        for attempt in range(2):
-            if attempt == 1:
-                if not saw_transient or key_invalid:
-                    break
-                time.sleep(1.5)
+        for model_name in ready_models[:2]:
+            remaining = deadline - time.monotonic()
+            if remaining < 2.0:
+                break
+            call_timeout = min(_PER_MODEL_TIMEOUT_SEC, remaining)
 
-            for model_name in ordered_candidates:
-                if model_name in _DEAD_MODELS:
-                    continue
-                try:
-                    gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=True)
-                    response = _run_with_timeout(
-                        lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
-                            model=m,
-                            contents=contents,
-                            config=cfg,
-                        ),
-                        timeout_sec=28.0,
-                    )
-                    reply_txt = _extract_response_text(response)
-                    if reply_txt:
-                        _WORKING_MODEL_CACHE[cache_key] = model_name
-                        _MODEL_COOLDOWN_UNTIL.pop(f"{cache_key}:{model_name}", None)
-                        return _save_cache(reply_txt)
-                except Exception as e:
-                    err_lower = str(e).lower()
+            try:
+                gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=True)
+                response = _run_with_timeout(
+                    lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
+                        model=m,
+                        contents=contents,
+                        config=cfg,
+                    ),
+                    timeout_sec=call_timeout,
+                )
+                reply_txt = _extract_response_text(response)
+                if reply_txt:
+                    _WORKING_MODEL_CACHE[cache_key] = model_name
+                    _MODEL_COOLDOWN_UNTIL.pop(f"{cache_key}:{model_name}", None)
+                    return _save_cache(reply_txt)
+            except Exception as e:
+                err_lower = str(e).lower()
 
-                    if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
-                        _NO_THINKING_CONFIG_MODELS.add(model_name)
+                if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
+                    _NO_THINKING_CONFIG_MODELS.add(model_name)
+                    rem2 = deadline - time.monotonic()
+                    if rem2 >= 2.5:
                         try:
                             gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=False)
                             response = _run_with_timeout(
@@ -756,7 +693,7 @@ def ask_inventory_assistant(
                                     contents=contents,
                                     config=cfg,
                                 ),
-                                timeout_sec=28.0,
+                                timeout_sec=min(_PER_MODEL_TIMEOUT_SEC, rem2),
                             )
                             reply_txt = _extract_response_text(response)
                             if reply_txt:
@@ -765,29 +702,26 @@ def ask_inventory_assistant(
                         except Exception as inner_e:
                             e = inner_e
 
-                    if _is_bad_key_error(e):
-                        key_invalid = True
-                        break
-                    elif _is_dead_model_error(e):
-                        _DEAD_MODELS.add(model_name)
-                        if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                            _WORKING_MODEL_CACHE.pop(cache_key, None)
-                    elif _is_transient_error(e):
-                        saw_transient = True
-                        _MODEL_COOLDOWN_UNTIL[f"{cache_key}:{model_name}"] = time.time() + 60.0
-                        if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                            _WORKING_MODEL_CACHE.pop(cache_key, None)
-                    continue
+                if _is_bad_key_error(e):
+                    break
+                elif _is_dead_model_error(e):
+                    _DEAD_MODELS.add(model_name)
+                    if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                        _WORKING_MODEL_CACHE.pop(cache_key, None)
+                elif _is_transient_error(e):
+                    _MODEL_COOLDOWN_UNTIL[f"{cache_key}:{model_name}"] = time.time() + _COOLDOWN_SEC
+                    if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                        _WORKING_MODEL_CACHE.pop(cache_key, None)
+                continue
 
-            if key_invalid:
-                break
+    # Layer 2: Optional Groq backup (only if time remains & key exists)
+    rem_groq = deadline - time.monotonic()
+    if rem_groq >= 2.5:
+        groq_reply = _call_groq_backup(system_instruction, clean_history, user_message, timeout_sec=min(5.0, rem_groq))
+        if groq_reply:
+            return _save_cache(groq_reply)
 
-    # Layer 2: Optional Groq Cloud backup (if GROQ_API_KEY is configured in Streamlit Secrets)
-    groq_reply = _call_groq_backup(system_instruction, clean_history, user_message)
-    if groq_reply:
-        return _save_cache(groq_reply)
-
-    # Layer 3: Seamless deterministic local fallback (exact numbers directly from rec_df)
+    # Layer 3: Instant deterministic fallback (exact numbers directly from rec_df)
     return _build_local_data_fallback(
         rec_df=rec_df,
         audit_report=audit_report,
