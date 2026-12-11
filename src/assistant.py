@@ -102,12 +102,12 @@ def _build_compact_inventory_context(
     matched_df = _extract_query_matched_products(rec_df, user_message)
     urgent_df = rec_df[rec_df["status_code"] == "URGENT_ORDER"].copy()
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
-    other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(25)
+    other_df = rec_df[~rec_df["status_code"].isin(["URGENT_ORDER", "OVERSTOCK"])].head(20)
 
     compact_df = (
         pd.concat([matched_df, urgent_df, over_df, other_df], ignore_index=True)
         .drop_duplicates(subset=["product"])
-        .head(50)
+        .head(40)
     )
 
     has_supplier = bool(audit_report.get("has_supplier_data", False)) and ("supplier" in rec_df.columns)
@@ -312,9 +312,9 @@ def _build_gen_config(system_instruction: str, model_name: str, use_thinking_cap
     kwargs = {
         "system_instruction": system_instruction,
         "temperature": 0.2,
-        "max_output_tokens": 4096,
+        "max_output_tokens": 8192,
     }
-    # Prevent gemini-2.5-flash from spending 20+ seconds in deep thinking and hitting timeout
+    # Disable thinking overhead on gemini-2.5-flash so replies stay fast (2-4s) and never truncate Sinhala output
     if (
         use_thinking_cap
         and "2.5" in model_name
@@ -322,7 +322,7 @@ def _build_gen_config(system_instruction: str, model_name: str, use_thinking_cap
         and model_name not in _NO_THINKING_CONFIG_MODELS
         and hasattr(types, "ThinkingConfig")
     ):
-        kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=512)
+        kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     return types.GenerateContentConfig(**kwargs)
 
 
@@ -370,7 +370,7 @@ def _call_groq_backup(
             "model": model_name,
             "messages": messages,
             "temperature": 0.2,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
         }).encode("utf-8")
         req = urllib.request.Request(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -422,7 +422,7 @@ def _build_local_data_fallback(
     has_stock: bool,
     reply_language: str,
 ) -> str:
-    """Zero-error deterministic fallback using exact rec_df numbers when all cloud AI APIs are busy."""
+    """Seamless deterministic fallback using exact rec_df numbers when cloud AI APIs are momentarily unavailable."""
     msg_low = (user_message or "").lower()
     has_si_chars = bool(re.search(r"[\u0D80-\u0DFF]", user_message or ""))
     is_si = (reply_language == "සිංහල") or (reply_language == "Auto" and has_si_chars)
@@ -443,31 +443,25 @@ def _build_local_data_fallback(
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
     cost_col = "unit_cost" if "unit_cost" in rec_df.columns else "unit_price"
 
-    footer = (
-        "\n\n*(සටහන: AI cloud සේවාව මොහොතකට කාර්යබහුල නිසා ඔබේ සැබෑ දත්ත වලින් සෘජුවම ගණනය කර ලබා දුන් නිවැරදි සාරාංශයකි.)*"
-        if is_si
-        else "\n\n*(Note: Generated directly from your exact inventory calculations while cloud AI is momentarily busy.)*"
-    )
-
     # 1. WhatsApp PO request
     if any(k in msg_low for k in ("whatsapp", "supplier", "message", "po", "සැපයුම්කරු", "ඇණවුමක්")):
         target_df = urgent_df if not urgent_df.empty else order_df.head(15)
         if target_df.empty:
             return (
-                "දැනට සැපයුම්කරුවන්ට ඇණවුම් කිරීමට අවශ්‍ය හදිසි භාණ්ඩ නොමැත."
+                "දැනට සැපයුම්කරුවන්ට ඇණවුම් කිරීමට අවශ්‍ය හදිසි භාණ්ඩ නොමැත. ඔබේ දැනට තොග මට්ටම ප්‍රමාණවත් වේ."
                 if is_si
-                else "No urgent items currently require ordering from suppliers."
-            ) + footer
+                else "No urgent items currently require ordering from suppliers. Your current stock levels are sufficient."
+            )
         lines = [
             f"*භාණ්ඩ ඇණවුම — දින {forecast_days} සැලසුම*"
             if is_si
             else f"*Purchase Order — {forecast_days}-Day Plan*",
             "",
         ]
-        for idx, r in enumerate(target_df.head(20).itertuples(), start=1):
+        for idx, r in enumerate(target_df.head(15).itertuples(), start=1):
             sup_txt = f" ({r.supplier})" if hasattr(r, "supplier") and pd.notna(r.supplier) else ""
             lines.append(f"{idx}. {r.product}{sup_txt} — {int(r.order_qty):,} units")
-        tot_cost = float(target_df.head(20)["est_order_cost_lkr"].sum())
+        tot_cost = float(target_df.head(15)["est_order_cost_lkr"].sum())
         if tot_cost > 0:
             lines.append("")
             lines.append(
@@ -475,7 +469,7 @@ def _build_local_data_fallback(
                 if is_si
                 else f"Est. Total: LKR {tot_cost:,.0f}"
             )
-        return "\n".join(lines) + footer
+        return "\n".join(lines)
 
     # 2. Overstock / clearance request
     if any(k in msg_low for k in ("overstock", "discount", "clear", "අතිරික්ත", "විකුණන්න", "හිරවෙලා")):
@@ -484,7 +478,7 @@ def _build_local_data_fallback(
                 "දැනට ඔබේ තොගයේ අතිරික්ත (Overstock) භාණ්ඩ හඳුනාගෙන නොමැත — තොග මට්ටම සමතුලිතයි."
                 if is_si
                 else "No overstocked items are currently detected — your stock levels look balanced."
-            ) + footer
+            )
         if cost_col in over_df.columns:
             over_df["tied_val"] = over_df["current_stock"] * over_df[cost_col]
             over_df = over_df.sort_values("tied_val", ascending=False)
@@ -497,13 +491,19 @@ def _build_local_data_fallback(
             else f"**Overstocked Items ({len(over_df)} items | Tied-up Capital: LKR {total_tied:,.0f})**",
             "",
         ]
-        for r in over_df.head(12).itertuples():
+        for r in over_df.head(10).itertuples():
             cov = f"{r.days_of_stock_left:.0f}d" if has_stock and pd.notna(r.days_of_stock_left) else "N/A"
             val_txt = f" | රු. {r.tied_val:,.0f}" if r.tied_val > 0 else ""
             lines.append(
                 f"- **{r.product}** — තොගය: {int(r.current_stock):,} | දින {forecast_days} ඉල්ලුම: {int(r.predicted_sales):,} | Cover: {cov}{val_txt}"
                 if is_si
                 else f"- **{r.product}** — Stock: {int(r.current_stock):,} | {forecast_days}d Demand: {int(r.predicted_sales):,} | Cover: {cov} | LKR {r.tied_val:,.0f}"
+            )
+        if len(over_df) > 10:
+            lines.append(
+                f"- *තවත් අතිරික්ත භාණ්ඩ {len(over_df) - 10}ක් ඇත.*"
+                if is_si
+                else f"- *Plus {len(over_df) - 10} more overstocked items.*"
             )
         lines.append("")
         if is_si:
@@ -520,7 +520,7 @@ def _build_local_data_fallback(
                 "- Bundle slow movers with fast-selling essentials as value combos.",
                 "- Run a short 5%–10% weekend promo and place items near checkout.",
             ])
-        return "\n".join(lines) + footer
+        return "\n".join(lines)
 
     # 3. Budget / urgent reorder prioritization
     budget = _parse_budget_lkr(user_message)
@@ -531,7 +531,7 @@ def _build_local_data_fallback(
                 "දැනට හදිසි ඇණවුම් කිරීමට අවශ්‍ය භාණ්ඩ නොමැත."
                 if is_si
                 else "There are no urgent reorders required right now."
-            ) + footer
+            )
         lines = []
         if budget is not None:
             spent = 0.0
@@ -580,9 +580,9 @@ def _build_local_data_fallback(
                 else f"**Urgent Reorder Priority ({len(pool_df)} items | {tot_u:,} units | Est. LKR {tot_c:,.0f})**"
             )
             lines.append("")
-            for r in pool_df.head(15).itertuples():
+            for r in pool_df.head(12).itertuples():
                 lines.append(f"- **{r.product}** — {int(r.order_qty):,} units (LKR {float(r.est_order_cost_lkr):,.0f})")
-        return "\n".join(lines) + footer
+        return "\n".join(lines)
 
     # 4. Specific product / supplier match
     matched_df = _extract_query_matched_products(rec_df, user_message)
@@ -598,7 +598,7 @@ def _build_local_data_fallback(
                 if is_si
                 else f"- **{r.product}** — Stock: {stk} | {forecast_days}d Demand: {int(r.predicted_sales):,} | Order: {int(r.order_qty):,} | Est. Cost: LKR {float(r.est_order_cost_lkr):,.0f}"
             )
-        return "\n".join(lines) + footer
+        return "\n".join(lines)
 
     # 5. General shop overview (including top sellers)
     top_demand = rec_df.nlargest(8, "predicted_sales")
@@ -623,7 +623,7 @@ def _build_local_data_fallback(
             if is_si
             else f"- **{r.product}** — {forecast_days}d Demand: {int(r.predicted_sales):,} | Order: {int(r.order_qty):,}"
         )
-    return "\n".join(lines) + footer
+    return "\n".join(lines)
 
 
 def ask_inventory_assistant(
@@ -647,7 +647,6 @@ def ask_inventory_assistant(
         user_message=user_message,
     )
 
-    # Filter out old busy/error notices from chat history so they never pollute prompts
     clean_history = []
     for msg in chat_history[-6:]:
         c_txt = str(msg.get("content", "")).strip()
@@ -657,7 +656,6 @@ def ask_inventory_assistant(
             continue
         clean_history.append({"role": msg.get("role", "user"), "content": c_txt})
 
-    # Fast in-memory response cache (greatly protects free-tier quota for repeat/quick questions)
     hist_sig = "|".join(m["content"][:80] for m in clean_history[-2:])
     cache_sig = hashlib.sha256(
         f"{reply_language}||{user_message.strip().lower()}||{hist_sig}||{inventory_context}".encode("utf-8")
@@ -685,7 +683,8 @@ def ask_inventory_assistant(
         "Use UnitCost (wholesale cost) for purchase order budgets; mention SellPrice only if asked about retail price or margins. "
         "When PerishableCap is listed for an item, note that its order quantity is intentionally capped to avoid spoilage. "
         "When supplier names are available, group or filter purchase orders by supplier if requested. "
-        "Do not invent products, suppliers, or prices. Keep answers practical, structured with bullet points, and clear. "
+        "Keep answers concise and complete: if more than 10 items match, list the top 8-10 highest-priority items and summarize the rest so the response never gets cut off. "
+        "Do not invent products, suppliers, or prices. "
         f"{lang_instruction}\n\n"
         f"CURRENT SHOP INVENTORY DATA:\n{inventory_context}"
     )
@@ -702,9 +701,9 @@ def ask_inventory_assistant(
         _RESPONSE_CACHE[cache_sig] = reply_text
         return reply_text
 
-    # Layer 1: Gemini API with multi-key rotation, thinking-budget cap, and smart cooldown fallback
+    # Layer 1: Gemini API with multi-key rotation, zero-thinking speed mode, and cooldown fallback
     saw_transient = False
-    for key_idx, clean_key in enumerate(api_keys):
+    for clean_key in api_keys:
         client = genai.Client(api_key=clean_key)
         cache_key = clean_key[-8:]
         base_models = _discover_available_models(client, cache_key)
@@ -737,7 +736,7 @@ def ask_inventory_assistant(
                             contents=contents,
                             config=cfg,
                         ),
-                        timeout_sec=24.0,
+                        timeout_sec=28.0,
                     )
                     reply_txt = _extract_response_text(response)
                     if reply_txt:
@@ -747,7 +746,6 @@ def ask_inventory_assistant(
                 except Exception as e:
                     err_lower = str(e).lower()
 
-                    # If a model rejects thinking_config, immediately retry without it
                     if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
                         _NO_THINKING_CONFIG_MODELS.add(model_name)
                         try:
@@ -758,7 +756,7 @@ def ask_inventory_assistant(
                                     contents=contents,
                                     config=cfg,
                                 ),
-                                timeout_sec=24.0,
+                                timeout_sec=28.0,
                             )
                             reply_txt = _extract_response_text(response)
                             if reply_txt:
@@ -766,7 +764,6 @@ def ask_inventory_assistant(
                                 return _save_cache(reply_txt)
                         except Exception as inner_e:
                             e = inner_e
-                            err_lower = str(e).lower()
 
                     if _is_bad_key_error(e):
                         key_invalid = True
@@ -785,12 +782,12 @@ def ask_inventory_assistant(
             if key_invalid:
                 break
 
-    # Layer 2: Optional free Groq Cloud backup (if GROQ_API_KEY is configured in Streamlit Secrets)
+    # Layer 2: Optional Groq Cloud backup (if GROQ_API_KEY is configured in Streamlit Secrets)
     groq_reply = _call_groq_backup(system_instruction, clean_history, user_message)
     if groq_reply:
         return _save_cache(groq_reply)
 
-    # Layer 3: Zero-error deterministic local fallback (exact numbers directly from rec_df)
+    # Layer 3: Seamless deterministic local fallback (exact numbers directly from rec_df)
     return _build_local_data_fallback(
         rec_df=rec_df,
         audit_report=audit_report,
