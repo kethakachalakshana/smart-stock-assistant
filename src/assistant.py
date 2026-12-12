@@ -16,12 +16,13 @@ _FAST_GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
 ]
 
-# Strict latency budget so visitors never wait 20-30s
-_MAX_TOTAL_WAIT_SEC = 10.0
-_PER_MODEL_TIMEOUT_SEC = 7.0
-_COOLDOWN_SEC = 120.0
+# Balanced latency budget: gives Gemini enough time for Sinhala output without hanging 30s+
+_MAX_TOTAL_WAIT_SEC = 15.0
+_PER_MODEL_TIMEOUT_SEC = 12.0
+_COOLDOWN_SEC = 30.0
 
 _WORKING_MODEL_CACHE: dict[str, str] = {}
 _DEAD_MODELS: set[str] = set()
@@ -31,10 +32,20 @@ _RESPONSE_CACHE: dict[str, str] = {}
 _MAX_CACHE_ENTRIES = 120
 
 _STOP_WORDS = {
+    # English common words
     "the", "and", "for", "with", "this", "that", "from", "have", "what", "which",
     "how", "many", "much", "order", "stock", "price", "cost", "units", "items",
     "item", "product", "products", "supplier", "suppliers", "lkr", "need", "should",
-    "monawada", "ganna", "ooni", "oni", "dan", "mage", "kade", "badu", "kiyanna",
+    "will", "there", "any", "safe", "sure", "good", "best", "problem", "issue",
+    "risk", "follow", "plan", "about", "give", "tell", "show", "can", "you",
+    # Singlish common words (prevents false matches like "mee" -> "Kottu Mee")
+    "monawada", "monawd", "ganna", "ooni", "oni", "dan", "mage", "kade", "badu",
+    "kiyanna", "kiyana", "kiynne", "mee", "eka", "ekak", "eeka", "ewa", "ewaa",
+    "oya", "oyaa", "mata", "api", "widihata", "widihat", "karaama", "karama",
+    "karanna", "karann", "awlak", "awl", "wena", "wenne", "nadd", "nadda", "nah",
+    "naa", "newe", "newey", "puluwan", "puluwanda", "hoda", "hodada", "mokakda",
+    "kohomada", "thiyena", "thiyenne", "denna", "tikak", "hari", "wage", "nam",
+    "mama", "meeka", "meek", "check", "balanna", "balann", "sure", "safe",
 }
 
 
@@ -77,7 +88,7 @@ def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> 
 
     tokens = [
         tok for tok in re.findall(r"[a-zA-Z0-9\u0D80-\u0DFF]{3,}", user_message.lower())
-        if tok not in _STOP_WORDS
+        if tok not in _STOP_WORDS and len(tok) >= 4
     ]
     if not tokens:
         return rec_df.iloc[0:0]
@@ -91,8 +102,9 @@ def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> 
 
     mask = pd.Series(False, index=rec_df.index)
     for tok in tokens[:8]:
-        mask |= prod_lower.str.contains(re.escape(tok), regex=True, na=False)
-        mask |= sup_lower.str.contains(re.escape(tok), regex=True, na=False)
+        pattern = rf"\b{re.escape(tok)}\b"
+        mask |= prod_lower.str.contains(pattern, regex=True, na=False)
+        mask |= sup_lower.str.contains(pattern, regex=True, na=False)
 
     return rec_df[mask].head(12)
 
@@ -327,8 +339,8 @@ def _call_groq_backup(
                 txt = str(choices[0].get("message", {}).get("content", "")).strip()
                 if txt:
                     return txt
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[StockPulse AI] Groq backup error: {e}")
     return None
 
 
@@ -356,6 +368,7 @@ def _build_local_data_fallback(
     audit_report: dict,
     user_message: str,
     forecast_days: int,
+    safety_stock_pct: int,
     has_stock: bool,
     reply_language: str,
 ) -> str:
@@ -379,8 +392,28 @@ def _build_local_data_fallback(
         order_df = order_df.sort_values(["days_of_stock_left", "est_order_cost_lkr"], ascending=[True, False])
     over_df = rec_df[rec_df["status_code"] == "OVERSTOCK"].copy()
     cost_col = "unit_cost" if "unit_cost" in rec_df.columns else "unit_price"
+    perish_count = int(rec_df["is_perishable"].sum()) if "is_perishable" in rec_df.columns else 0
 
-    # 1. WhatsApp PO request
+    # 1. Safety / reliability / confirmation questions (e.g., "awlak wena ekak nadda?", "is this safe?")
+    if any(k in msg_low for k in ("awlak", "awl", "safe", "sure", "risk", "problem", "trust", "විශ්වාස", "අවුලක්", "ප්‍රශ්නයක්", "හරිද")):
+        tot_budget = float(rec_df["est_order_cost_lkr"].sum())
+        if is_si:
+            return (
+                "**මේ නිර්දේශ ඔබේ සැබෑ විකුණුම් දත්ත මත පදනම් වී ඇති නිසා ආරක්ෂිතයි — නමුත් ඇණවුම් කිරීමට පෙර මේ කරුණු 4 පරීක්ෂා කරන්න:**\n\n"
+                f"- **ආරක්ෂිත තොග (Safety Stock {safety_stock_pct}%):** හදිසි ඉල්ලුම් වැඩිවීම් වලට මුහුණ දෙන්න අමතර තොගයක් ඇතුළත් කර ඇත.\n"
+                f"- **නරක් වන භාණ්ඩ (Perishables):** කල් ඉකුත් වන භාණ්ඩ ({perish_count} items) සඳහා ඇණවුම් ප්‍රමාණය ස්වයංක්‍රීයව සීමා කර ඇත.\n"
+                f"- **මුදල් ප්‍රවාහය (Cash Flow):** මුළු ඇස්තමේන්තු වියදම **රු. {tot_budget:,.0f}** වේ. අයවැය සීමිත නම් මුලින්ම හදිසි භාණ්ඩ ({len(urgent_df)} items) පමණක් ඇණවුම් කරන්න.\n"
+                "- **අවසන් පරීක්ෂාව:** සැපයුම්කරුවන්ගේ නව මිල වෙනස්වීම්, ගබඩා ඉඩකඩ, සහ ඉදිරි උත්සව සමයන් අනුව What-if Slider එකෙන් ප්‍රමාණ adjust කරගන්න."
+            )
+        return (
+            "**These recommendations are grounded in your historical sales data, and you can safely use them as a baseline — just double-check 4 things before placing the final PO:**\n\n"
+            f"- **Safety Stock ({safety_stock_pct}% buffer):** Already included to protect against sudden demand spikes.\n"
+            f"- **Perishable Protection:** Short shelf-life items ({perish_count} items) are automatically capped to prevent spoilage.\n"
+            f"- **Cash Flow:** Total estimated budget is **LKR {tot_budget:,.0f}**. If cash is tight, prioritize the **{len(urgent_df)} urgent items** first.\n"
+            "- **Final Check:** Verify recent supplier price changes, storage space, and upcoming holidays (use the What-if Demand Slider if you expect a seasonal jump)."
+        )
+
+    # 2. WhatsApp PO request
     if any(k in msg_low for k in ("whatsapp", "supplier", "message", "po", "සැපයුම්කරු", "ඇණවුමක්")):
         target_df = urgent_df if not urgent_df.empty else order_df.head(15)
         if target_df.empty:
@@ -408,7 +441,7 @@ def _build_local_data_fallback(
             )
         return "\n".join(lines)
 
-    # 2. Overstock / clearance request
+    # 3. Overstock / clearance request
     if any(k in msg_low for k in ("overstock", "discount", "clear", "අතිරික්ත", "විකුණන්න", "හිරවෙලා")):
         if over_df.empty:
             return (
@@ -459,7 +492,7 @@ def _build_local_data_fallback(
             ])
         return "\n".join(lines)
 
-    # 3. Budget / urgent reorder prioritization
+    # 4. Budget / urgent reorder prioritization
     budget = _parse_budget_lkr(user_message)
     if budget is not None or any(k in msg_low for k in ("budget", "urgent", "priority", "මුලින්ම", "හදිසි", "ලක්ෂ", "500,000")):
         pool_df = urgent_df if not urgent_df.empty else order_df
@@ -521,7 +554,7 @@ def _build_local_data_fallback(
                 lines.append(f"- **{r.product}** — {int(r.order_qty):,} units (LKR {float(r.est_order_cost_lkr):,.0f})")
         return "\n".join(lines)
 
-    # 4. Specific product / supplier match
+    # 5. Specific product / supplier match
     matched_df = _extract_query_matched_products(rec_df, user_message)
     if not matched_df.empty:
         lines = [
@@ -537,7 +570,7 @@ def _build_local_data_fallback(
             )
         return "\n".join(lines)
 
-    # 5. General shop overview
+    # 6. General shop overview
     top_demand = rec_df.nlargest(8, "predicted_sales")
     tot_units = int(rec_df["order_qty"].sum())
     tot_budget = float(rec_df["est_order_cost_lkr"].sum())
@@ -639,7 +672,7 @@ def ask_inventory_assistant(
         _RESPONSE_CACHE[cache_sig] = reply_text
         return reply_text
 
-    # Layer 1: Fast Gemini pass (strictly capped at _MAX_TOTAL_WAIT_SEC, max 2 models)
+    # Layer 1: Fast Gemini pass (capped at _MAX_TOTAL_WAIT_SEC, max 2 models)
     for clean_key in api_keys:
         if deadline - time.monotonic() < 2.0:
             break
@@ -679,12 +712,13 @@ def ask_inventory_assistant(
                     _MODEL_COOLDOWN_UNTIL.pop(f"{cache_key}:{model_name}", None)
                     return _save_cache(reply_txt)
             except Exception as e:
+                print(f"[StockPulse AI] Gemini {model_name} error: {e}")
                 err_lower = str(e).lower()
 
                 if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
                     _NO_THINKING_CONFIG_MODELS.add(model_name)
                     rem2 = deadline - time.monotonic()
-                    if rem2 >= 2.5:
+                    if rem2 >= 3.0:
                         try:
                             gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=False)
                             response = _run_with_timeout(
@@ -700,6 +734,7 @@ def ask_inventory_assistant(
                                 _WORKING_MODEL_CACHE[cache_key] = model_name
                                 return _save_cache(reply_txt)
                         except Exception as inner_e:
+                            print(f"[StockPulse AI] Gemini {model_name} retry error: {inner_e}")
                             e = inner_e
 
                 if _is_bad_key_error(e):
@@ -727,6 +762,7 @@ def ask_inventory_assistant(
         audit_report=audit_report,
         user_message=user_message,
         forecast_days=forecast_days,
+        safety_stock_pct=safety_stock_pct,
         has_stock=has_stock,
         reply_language=reply_language,
     )
