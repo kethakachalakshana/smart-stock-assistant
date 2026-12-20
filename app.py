@@ -1,3 +1,4 @@
+import hashlib
 import html
 import io
 import math
@@ -61,20 +62,6 @@ def _get_gemini_api_key() -> str:
     except Exception:
         pass
     return os.getenv("GEMINI_API_KEY", "")
-
-
-def _guess_column_index(columns: list[str], keywords: list[str], default_idx: int = 0) -> int:
-    for idx, col in enumerate(columns):
-        if any(k in col.lower() for k in keywords):
-            return idx
-    return min(default_idx, len(columns) - 1)
-
-
-def _guess_optional_index(columns: list[str], keywords: list[str]) -> int:
-    for idx, col in enumerate(columns):
-        if any(k in col.lower() for k in keywords):
-            return idx + 1
-    return 0
 
 
 def _diagnose_file_read_error(file_name: str, err_text: str, lang: str) -> str:
@@ -179,6 +166,216 @@ def _inspect_quantity_series(series: pd.Series) -> tuple[int, int, int]:
     return len(sample), int(nums.notna().sum()), int((nums > 0).sum())
 
 
+def _auto_detect_columns(raw_df: pd.DataFrame) -> dict[str, int | None]:
+    """Automatically detect required and optional columns using both header names and actual data values."""
+    sample_df = raw_df.head(500)
+    cols = list(sample_df.columns)
+    n_cols = len(cols)
+
+    profiles = []
+    for idx, col_name in enumerate(cols):
+        series = sample_df.iloc[:, idx]
+        non_null = series.dropna()
+        n_non_null = len(non_null)
+        name_low = str(col_name).strip().lower()
+        name_norm = re.sub(r"[^a-z0-9\u0D80-\u0DFF]+", " ", name_low).strip()
+
+        d_tot, d_val, d_days = _inspect_date_series(series)
+        date_ratio = d_val / max(1, d_tot)
+
+        q_tot, q_num, q_pos = _inspect_quantity_series(series)
+        num_ratio = q_num / max(1, q_tot)
+        pos_ratio = q_pos / max(1, q_tot)
+
+        has_decimals = False
+        is_sequential_id = False
+        if num_ratio >= 0.6 and n_non_null > 0:
+            nums = pd.to_numeric(
+                series.astype(str).str.replace(",", "", regex=False), errors="coerce"
+            ).dropna()
+            if not nums.empty:
+                has_decimals = bool(((nums % 1).abs() > 1e-6).mean() > 0.15)
+                if len(nums) >= 10:
+                    diffs = nums.diff().dropna()
+                    is_sequential_id = bool((diffs == 1).mean() > 0.85)
+
+        is_text = (n_non_null > 0) and (date_ratio < 0.3) and (num_ratio < 0.3)
+        nunique = int(non_null.astype(str).str.strip().nunique()) if n_non_null > 0 else 0
+        unique_ratio = nunique / max(1, n_non_null)
+
+        profiles.append({
+            "idx": idx,
+            "name_low": name_low,
+            "name_norm": name_norm,
+            "date_ratio": date_ratio,
+            "unique_days": d_days,
+            "num_ratio": num_ratio,
+            "pos_ratio": pos_ratio,
+            "has_decimals": has_decimals,
+            "is_sequential_id": is_sequential_id,
+            "is_text": is_text,
+            "nunique": nunique,
+            "unique_ratio": unique_ratio,
+            "non_empty": n_non_null > 0,
+        })
+
+    def _has_any(p: dict, words: tuple[str, ...]) -> bool:
+        return any(w in p["name_low"] or w in p["name_norm"] for w in words)
+
+    used: set[int] = set()
+
+    # 1. Detect DATE column (prefers valid parsed dates + date-related header; avoids ship/expiry dates)
+    best_date_idx, best_date_score = 0, -999.0
+    for p in profiles:
+        score = p["date_ratio"] * 60.0
+        if p["unique_days"] >= 2:
+            score += 15.0
+        if _has_any(p, ("date", "dinaya", "දිනය", "day", "time", "timestamp", "order date", "sale date", "invoice date", "txn date")):
+            score += 40.0
+        if _has_any(p, ("ship", "delivery", "expiry", "expire", "exp", "dob", "birth", "due")):
+            score -= 30.0
+        if p["date_ratio"] < 0.2:
+            score -= 50.0
+        if score > best_date_score:
+            best_date_score = score
+            best_date_idx = p["idx"]
+    used.add(best_date_idx)
+
+    # 2. Detect QUANTITY SOLD column (avoids StockQuantity, Price, IDs, Postal Codes)
+    best_qty_idx, best_qty_score = min(2, n_cols - 1), -999.0
+    for p in profiles:
+        if p["idx"] in used:
+            continue
+        score = 0.0
+        if p["num_ratio"] >= 0.6 and p["pos_ratio"] > 0:
+            score += 35.0
+        elif p["num_ratio"] < 0.3:
+            score -= 60.0
+        if not p["has_decimals"] and p["num_ratio"] >= 0.6:
+            score += 10.0
+        if p["is_sequential_id"]:
+            score -= 50.0
+
+        if _has_any(p, ("units sold", "unit sold", "qty sold", "quantity sold", "sold", "qty", "quantity", "units", "wikunu", "ප්‍රමාණය", "ගණන", "gana")):
+            score += 55.0
+        elif _has_any(p, ("sales", "volume", "count", "pcs", "nos")):
+            score += 30.0
+
+        if _has_any(p, ("stock", "inventory", "on hand", "balance", "closing", "opening", "price", "cost", "rate", "lkr", "mrp", "mila", "මිල", "margin", "profit", "discount", "tax", "shelf", "expiry", "life", "days", "lead", "postal", "zip", "phone", "year", "month", "row id", "order id", "product id", "customer id", "sku")):
+            score -= 65.0
+        if re.search(r"\bid\b", p["name_norm"]):
+            score -= 45.0
+
+        if score > best_qty_score:
+            best_qty_score = score
+            best_qty_idx = p["idx"]
+    used.add(best_qty_idx)
+
+    # 3. Detect PRODUCT column (prefers repeating text values + product/item headers; avoids supplier/city/customer/IDs)
+    best_prod_idx, best_prod_score = min(1, n_cols - 1), -999.0
+    for p in profiles:
+        if p["idx"] in used:
+            continue
+        score = 0.0
+        if p["is_text"]:
+            score += 35.0
+        elif p["non_empty"] and p["date_ratio"] < 0.2 and not p["is_sequential_id"]:
+            score += 10.0
+        if p["nunique"] >= 2 and p["unique_ratio"] <= 0.85:
+            score += 15.0
+        elif p["nunique"] <= 1:
+            score -= 20.0
+
+        if _has_any(p, ("product name", "item name", "product", "item", "sub category", "subcategory", "sku", "goods", "particulars", "description", "desc", "bhandaya", "භාණ්ඩය", "භාණ්ඩ")):
+            score += 55.0
+        elif _has_any(p, ("name", "title", "category", "model", "article")):
+            score += 20.0
+
+        if _has_any(p, ("supplier", "vendor", "distributor", "manufacturer", "customer", "client", "buyer", "cashier", "staff", "city", "region", "country", "state", "store", "branch", "address", "email", "segment", "ship", "mode", "status", "payment", "method", "invoice", "order id", "row id", "postal", "zip")):
+            score -= 55.0
+
+        if score > best_prod_score:
+            best_prod_score = score
+            best_prod_idx = p["idx"]
+    used.add(best_prod_idx)
+
+    # 4. Detect OPTIONAL: CURRENT STOCK
+    stock_idx: int | None = None
+    best_stock_score = 0.0
+    for p in profiles:
+        if p["idx"] in used or p["num_ratio"] < 0.6:
+            continue
+        score = 0.0
+        if _has_any(p, ("current stock", "stock qty", "stock quantity", "stockquantity", "inventory level", "closing inventory", "on hand", "inventory", "stock", "balance", "ithiri", "තොගය", "තොග")):
+            score += 65.0
+        if _has_any(p, ("sold", "sales", "price", "cost", "value", "shelf", "expiry", "days", "reorder", "safety", "min ", "max ")):
+            score -= 50.0
+        if score > best_stock_score and score >= 40.0:
+            best_stock_score = score
+            stock_idx = p["idx"]
+    if stock_idx is not None:
+        used.add(stock_idx)
+
+    # 5. Detect OPTIONAL: UNIT PRICE / COST
+    price_idx: int | None = None
+    best_price_score = 0.0
+    for p in profiles:
+        if p["idx"] in used or p["num_ratio"] < 0.6:
+            continue
+        score = 0.0
+        if _has_any(p, ("unit price", "unit cost", "selling price", "cost price", "price", "cost", "rate", "mrp", "lkr", "mila", "මිල")):
+            score += 65.0
+        if _has_any(p, ("total", "revenue", "amount", "subtotal")):
+            score -= 25.0
+        if _has_any(p, ("discount", "tax", "profit", "margin", "stock", "qty", "quantity", "units", "shelf", "days", "postal", "zip", "id")):
+            score -= 55.0
+        if score > best_price_score and score >= 40.0:
+            best_price_score = score
+            price_idx = p["idx"]
+    if price_idx is not None:
+        used.add(price_idx)
+
+    # 6. Detect OPTIONAL: SUPPLIER
+    supplier_idx: int | None = None
+    best_sup_score = 0.0
+    for p in profiles:
+        if p["idx"] in used or not p["is_text"]:
+            continue
+        score = 0.0
+        if _has_any(p, ("supplier", "vendor", "distributor", "manufacturer", "wholesaler", "brand", "company", "සැපයුම්කරු")):
+            score += 65.0
+        if _has_any(p, ("product", "item", "customer", "city", "country", "state", "address", "email", "phone", "id")):
+            score -= 55.0
+        if score > best_sup_score and score >= 40.0:
+            best_sup_score = score
+            supplier_idx = p["idx"]
+    if supplier_idx is not None:
+        used.add(supplier_idx)
+
+    # 7. Detect OPTIONAL: SHELF LIFE / PERISHABLE
+    shelf_idx: int | None = None
+    best_shelf_score = 0.0
+    for p in profiles:
+        if p["idx"] in used or p["date_ratio"] >= 0.5 or not p["non_empty"]:
+            continue
+        score = 0.0
+        if _has_any(p, ("shelf life", "shelf", "perishable", "life days", "expiry days", "expire days", "කල් ඉකුත්")):
+            score += 65.0
+        if score > best_shelf_score and score >= 40.0:
+            best_shelf_score = score
+            shelf_idx = p["idx"]
+
+    return {
+        "date": best_date_idx,
+        "product": best_prod_idx,
+        "quantity": best_qty_idx,
+        "current_stock": stock_idx,
+        "unit_price": price_idx,
+        "supplier": supplier_idx,
+        "shelf_life": shelf_idx,
+    }
+
+
 def _validate_mapped_dataset(
     raw_df: pd.DataFrame,
     column_map: dict,
@@ -216,9 +413,9 @@ def _validate_mapped_dataset(
     if d_total == 0 or d_valid == 0 or date_ratio < 0.2:
         sample_vals = ", ".join(str(v)[:20] for v in raw_df[col_date].dropna().head(3).tolist()) or "Empty"
         errors.append(
-            f"**වලංගු දින (Date) හමු නොවීය (`{col_date}` තීරුව):** තෝරාගත් තීරුවේ ඇත්තේ දින නොවේ (උදා: `{sample_vals}`). ඔබේ file එකේ විකුණුම් දිනය ඇති තීරුව **Column Mapping** වෙතින් තෝරන්න; දින තීරුවක් නොමැති නම් අනාවැකි (forecast) කළ නොහැක."
+            f"**වලංගු දින (Date) හමු නොවීය (`{col_date}` තීරුව):** මෙම file එකේ විකුණුම් දින තීරුවක් හඳුනාගැනීමට නොහැකි විය (උදා: `{sample_vals}`). විකුණුම් දින ඇති file එකක් upload කරන්න."
             if is_si
-            else f"**No valid dates found in `{col_date}`:** Sample values look like `{sample_vals}`. Select the actual sales date column under **Upload & Settings → Column Mapping** (sales history with dates is required for forecasting)."
+            else f"**No valid dates found (`{col_date}`):** Could not detect a valid sales date column (sample values: `{sample_vals}`). Demand forecasting requires daily sales history with dates."
         )
     elif unique_days < 2:
         errors.append(
@@ -237,9 +434,9 @@ def _validate_mapped_dataset(
     prod_non_empty = int(raw_df[col_prod].dropna().astype(str).str.strip().ne("").sum())
     if prod_non_empty == 0:
         errors.append(
-            f"**භාණ්ඩ නම් (Product) හිස්ය (`{col_prod}` තීරුව):** මෙම තීරුවේ භාණ්ඩ නම් කිසිවක් නොමැත. **Column Mapping** වෙතින් නිවැරදි Product තීරුව තෝරන්න."
+            f"**භාණ්ඩ නම් (Product) හිස්ය (`{col_prod}` තීරුව):** මෙම file එකේ භාණ්ඩ නම් තීරුවක් හමු නොවීය."
             if is_si
-            else f"**Product column `{col_prod}` is empty:** No product names were found. Select the correct product column under **Upload & Settings → Column Mapping**."
+            else f"**Product column `{col_prod}` is empty:** No product names were found in this file."
         )
 
     # 3. Check Quantity column
@@ -248,9 +445,9 @@ def _validate_mapped_dataset(
     if q_total == 0 or q_num == 0 or qty_ratio < 0.2:
         sample_vals = ", ".join(str(v)[:20] for v in raw_df[col_qty].dropna().head(3).tolist()) or "Empty"
         errors.append(
-            f"**වලංගු විකුණුම් ප්‍රමාණ (Quantity) හමු නොවීය (`{col_qty}` තීරුව):** මෙම තීරුවේ සංඛ්‍යා (numbers) වෙනුවට වෙනත් අගයන් ඇත (උදා: `{sample_vals}`). **Column Mapping** වෙතින් නිවැරදි Quantity / Units Sold තීරුව තෝරන්න."
+            f"**වලංගු විකුණුම් ප්‍රමාණ (Quantity) හමු නොවීය (`{col_qty}` තීරුව):** සංඛ්‍යාත්මක විකුණුම් ප්‍රමාණ තීරුවක් හඳුනාගැනීමට නොහැකි විය (උදා: `{sample_vals}`)."
             if is_si
-            else f"**No valid numeric quantities found in `{col_qty}`:** Sample values look like `{sample_vals}`. Select the numeric sales quantity column under **Upload & Settings → Column Mapping**."
+            else f"**No valid numeric quantities found (`{col_qty}`):** Could not detect a numeric sales quantity column (sample values: `{sample_vals}`)."
         )
     elif q_pos == 0:
         errors.append(
@@ -637,19 +834,58 @@ if raw_df.empty or len(raw_df.columns) < 3:
     st.stop()
 
 cols = list(raw_df.columns)
+auto_idx = _auto_detect_columns(raw_df)
+cols_sig = hashlib.md5("|".join(str(c) for c in cols).encode("utf-8")).hexdigest()[:8]
+
 with col_map_placeholder:
-    with st.expander(t["col_map_header"], expanded=bool(uploaded_files)):
-        col_date = st.selectbox(t["col_date"], cols, index=_guess_column_index(cols, ["date", "day", "time", "invoice"], 0))
-        col_prod = st.selectbox(t["col_prod"], cols, index=_guess_column_index(cols, ["item", "product", "desc", "sub-category", "sku", "name"], 1))
-        col_qty = st.selectbox(t["col_qty"], cols, index=_guess_column_index(cols, ["qty", "quantity", "sales", "sold", "units"], 2))
+    expander_lbl = (
+        f"{t['col_map_header']} (Auto)"
+        if lang_choice == "English"
+        else f"{t['col_map_header']} (ස්වයංක්‍රීයයි)"
+    )
+    with st.expander(expander_lbl, expanded=False):
+        st.caption(
+            "Automatically detected from your file. Only change these if a column looks wrong."
+            if lang_choice == "English"
+            else "ඔබේ file එකේ දත්ත අනුව ස්වයංක්‍රීයව හඳුනාගෙන ඇත. යම් තීරුවක් වැරදි නම් පමණක් වෙනස් කරන්න."
+        )
+        col_date = st.selectbox(
+            t["col_date"], cols, index=auto_idx["date"], key=f"map_date_{cols_sig}_{lang_choice}"
+        )
+        col_prod = st.selectbox(
+            t["col_prod"], cols, index=auto_idx["product"], key=f"map_prod_{cols_sig}_{lang_choice}"
+        )
+        col_qty = st.selectbox(
+            t["col_qty"], cols, index=auto_idx["quantity"], key=f"map_qty_{cols_sig}_{lang_choice}"
+        )
         stock_options = [t["opt_none_forecast"]] + cols
-        col_stock = st.selectbox(t["col_stock"], stock_options, index=_guess_optional_index(cols, ["stock", "inventory", "balance", "on_hand"]))
+        col_stock = st.selectbox(
+            t["col_stock"],
+            stock_options,
+            index=0 if auto_idx["current_stock"] is None else auto_idx["current_stock"] + 1,
+            key=f"map_stock_{cols_sig}_{lang_choice}",
+        )
         price_options = [t["opt_none"]] + cols
-        col_price = st.selectbox(t["col_price"], price_options, index=_guess_optional_index(cols, ["price", "cost", "lkr", "rate"]))
+        col_price = st.selectbox(
+            t["col_price"],
+            price_options,
+            index=0 if auto_idx["unit_price"] is None else auto_idx["unit_price"] + 1,
+            key=f"map_price_{cols_sig}_{lang_choice}",
+        )
         sup_options = [t["opt_none"]] + cols
-        col_supplier = st.selectbox(t["col_supplier"], sup_options, index=_guess_optional_index(cols, ["supplier", "vendor", "distributor", "brand"]))
+        col_supplier = st.selectbox(
+            t["col_supplier"],
+            sup_options,
+            index=0 if auto_idx["supplier"] is None else auto_idx["supplier"] + 1,
+            key=f"map_sup_{cols_sig}_{lang_choice}",
+        )
         shelf_options = [t["opt_none"]] + cols
-        col_shelf = st.selectbox(t["col_shelf_life"], shelf_options, index=_guess_optional_index(cols, ["shelf", "expiry", "expire", "perishable"]))
+        col_shelf = st.selectbox(
+            t["col_shelf_life"],
+            shelf_options,
+            index=0 if auto_idx["shelf_life"] is None else auto_idx["shelf_life"] + 1,
+            key=f"map_shelf_{cols_sig}_{lang_choice}",
+        )
 
     column_map = {
         "date": col_date,
@@ -669,9 +905,9 @@ if val_errors:
         else "**Cannot analyze this dataset — please review the issue(s) below:**"
     )
     fix_hint = (
-        "\n\n*හදාගන්න විදිහ: ඔබේ file එකේ තීරු නම් වෙනස් නම් ඉහළ ඇති **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** වලින් නිවැරදි Date / Product / Quantity තීරු තෝරන්න. නැතහොත් **Blank Excel Template** එක භාවිතා කරන්න.*"
+        "\n\n*හදාගන්න විදිහ: ඔබේ file එකේ තීරු නම් අසාමාන්‍ය නම් **File Upload සහ සැකසුම් → තීරු සකසන්න (ස්වයංක්‍රීයයි)** වලින් නිවැරදි තීරු තෝරන්න. නැතහොත් **Blank Excel Template** එක භාවිතා කරන්න.*"
         if lang_choice == "සිංහල"
-        else "\n\n*How to fix: If your file uses different column names, open **Upload & Settings → Column Mapping** and select the right Date, Product, and Quantity columns — or use the **Blank Excel Template**.*"
+        else "\n\n*How to fix: If your file uses unusual column names, open **Upload & Settings → Column Mapping (Auto)** to override them — or use the **Blank Excel Template**.*"
     )
     st.error(hdr + "\n\n" + "\n".join(f"• {e}" for e in val_errors) + fix_hint)
     with st.expander("Preview of uploaded file (first 5 rows)" if lang_choice == "English" else "උඩුගත කළ file එකේ පළමු පේළි 5"):
@@ -710,12 +946,12 @@ except Exception as e:
     if lang_choice == "සිංහල":
         st.error(
             "**දත්ත සැකසීමේදී ගැටලුවක් ඇතිවිය:** මෙම file එකේ දත්ත ආකෘතිය StockPulse හා නොගැලපේ.\n\n"
-            "• **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** වල Date, Product, සහ Quantity තීරු නිවැරදිව තේරී ඇත්දැයි පරීක්ෂා කරන්න."
+            "• **File Upload සහ සැකසුම් → තීරු සකසන්න (ස්වයංක්‍රීයයි)** වල Date, Product, සහ Quantity තීරු නිවැරදිව හඳුනාගෙන ඇත්දැයි පරීක්ෂා කරන්න."
         )
     else:
         st.error(
             "**Unable to process this dataset:** The data format could not be parsed cleanly.\n\n"
-            "• Double-check **Upload & Settings → Column Mapping** to verify Date, Product, and Quantity are mapped to the right columns."
+            "• Check **Upload & Settings → Column Mapping (Auto)** to verify Date, Product, and Quantity were detected correctly."
         )
     with st.expander("Technical error details" if lang_choice == "English" else "තාක්ෂණික දෝෂ විස්තර"):
         st.code(str(e))
@@ -728,12 +964,12 @@ if rec_df.empty:
     if lang_choice == "සිංහල":
         st.warning(
             f"**වලංගු විකුණුම් දත්ත ඉතිරි නොවීය:** මුළු පේළි {orig_r:,}න් වලංගු නොවන දින පේළි **{inv_d:,}** ක් සහ වලංගු නොවන ප්‍රමාණ පේළි **{inv_q:,}** ක් ඉවත් වූ පසු විශ්ලේෂණය කිරීමට දත්ත ඉතිරි නොවීය.\n\n"
-            "• කරුණාකර **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** පරීක්ෂා කරන්න."
+            "• කරුණාකර **File Upload සහ සැකසුම් → තීරු සකසන්න (ස්වයංක්‍රීයයි)** පරීක්ෂා කරන්න."
         )
     else:
         st.warning(
             f"**No valid sales rows remained after cleaning:** Out of {orig_r:,} rows, **{inv_d:,}** had invalid dates and **{inv_q:,}** had invalid quantities.\n\n"
-            "• Please check **Upload & Settings → Column Mapping** and verify your file contains valid sales records."
+            "• Please check **Upload & Settings → Column Mapping (Auto)** and verify your file contains valid sales records."
         )
     with st.expander("Preview of uploaded file (first 5 rows)" if lang_choice == "English" else "උඩුගත කළ file එකේ පළමු පේළි 5"):
         st.dataframe(raw_df.head(5), use_container_width=True)
