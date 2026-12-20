@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import hashlib
 import json
+import logging
 import math
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -11,19 +13,20 @@ import pandas as pd
 from google import genai
 from google.genai import types
 
-# Fast prioritized Flash models (skips slow models.list() network call on cold start)
+# Fast prioritized Gemini Flash models (3.5-flash-lite is primary)
 _FAST_GEMINI_MODELS = [
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-3.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
 ]
 
 # Balanced latency budget: gives Gemini enough time for Sinhala output without hanging 30s+
-_MAX_TOTAL_WAIT_SEC = 15.0
+_MAX_TOTAL_WAIT_SEC = 18.0
 _PER_MODEL_TIMEOUT_SEC = 12.0
 _COOLDOWN_SEC = 30.0
 
+_DISCOVERED_MODELS_CACHE: dict[str, list[str]] = {}
 _WORKING_MODEL_CACHE: dict[str, str] = {}
 _DEAD_MODELS: set[str] = set()
 _MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
@@ -38,15 +41,23 @@ _STOP_WORDS = {
     "item", "product", "products", "supplier", "suppliers", "lkr", "need", "should",
     "will", "there", "any", "safe", "sure", "good", "best", "problem", "issue",
     "risk", "follow", "plan", "about", "give", "tell", "show", "can", "you",
+    "loss", "profit",
     # Singlish common words (prevents false matches like "mee" -> "Kottu Mee")
     "monawada", "monawd", "ganna", "ooni", "oni", "dan", "mage", "kade", "badu",
     "kiyanna", "kiyana", "kiynne", "mee", "eka", "ekak", "eeka", "ewa", "ewaa",
     "oya", "oyaa", "mata", "api", "widihata", "widihat", "karaama", "karama",
-    "karanna", "karann", "awlak", "awl", "wena", "wenne", "nadd", "nadda", "nah",
-    "naa", "newe", "newey", "puluwan", "puluwanda", "hoda", "hodada", "mokakda",
-    "kohomada", "thiyena", "thiyenne", "denna", "tikak", "hari", "wage", "nam",
-    "mama", "meeka", "meek", "check", "balanna", "balann", "sure", "safe",
+    "karanna", "karann", "karoth", "mehem", "mehema", "awlak", "awl", "wena",
+    "wenne", "nadd", "nadda", "nah", "naa", "newe", "newey", "puluwan", "puluwanda",
+    "hoda", "hodada", "mokakda", "kohomada", "thiyena", "thiyenne", "denna",
+    "tikak", "hari", "wage", "nam", "mama", "meeka", "meek", "check", "balanna",
+    "balann", "paaduwak", "paduwak", "paadu", "padu", "laaba", "laba",
 }
+
+
+def _log(msg: str) -> None:
+    """Log to both Python logger and stderr so Streamlit Cloud logs display immediately."""
+    logging.warning("[StockPulse AI] %s", msg)
+    print(f"[StockPulse AI] {msg}", file=sys.stderr, flush=True)
 
 
 def _get_optional_secret(secret_name: str) -> str:
@@ -61,12 +72,13 @@ def _get_optional_secret(secret_name: str) -> str:
 
 def _parse_api_keys(api_key: str) -> list[str]:
     raw_keys = [k.strip() for k in re.split(r"[\s,;]+", api_key or "") if k.strip()]
-    extra = _get_optional_secret("GEMINI_API_KEYS")
-    if extra:
-        for k in re.split(r"[\s,;]+", extra):
-            k = k.strip()
-            if k and k not in raw_keys:
-                raw_keys.append(k)
+    for alt_secret in ("GEMINI_API_KEYS", "GOOGLE_API_KEY"):
+        extra = _get_optional_secret(alt_secret)
+        if extra:
+            for k in re.split(r"[\s,;]+", extra):
+                k = k.strip()
+                if k and k not in raw_keys:
+                    raw_keys.append(k)
     return raw_keys
 
 
@@ -80,6 +92,49 @@ def _run_with_timeout(fn, timeout_sec: float):
         raise TimeoutError(f"Timed out after {timeout_sec:.1f}s") from exc
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _discover_fallback_models(client: genai.Client, cache_key: str, timeout_sec: float = 5.0) -> list[str]:
+    if cache_key in _DISCOVERED_MODELS_CACHE:
+        return [m for m in _DISCOVERED_MODELS_CACHE[cache_key] if m not in _DEAD_MODELS]
+
+    skip_keywords = (
+        "embedding", "imagen", "image", "veo", "tts", "audio", "live",
+        "robotics", "computer-use", "deep-research", "thinking", "aqa", "gemma",
+        "1.5-", "1.0-", "001", "tuning",
+    )
+    found: list[str] = []
+    try:
+        raw_models = _run_with_timeout(lambda: list(client.models.list()), timeout_sec=timeout_sec)
+        for m in raw_models:
+            name = (getattr(m, "name", "") or "").replace("models/", "").strip()
+            low = name.lower()
+            if not name or "gemini" not in low:
+                continue
+            if any(skip in low for skip in skip_keywords):
+                continue
+            actions = (
+                getattr(m, "supported_actions", None)
+                or getattr(m, "supported_generation_methods", None)
+                or []
+            )
+            if actions and "generateContent" not in actions:
+                continue
+            if name not in _DEAD_MODELS:
+                found.append(name)
+
+        def _rank(m_name: str) -> tuple[int, int, str]:
+            low = m_name.lower()
+            is_flash_lite = 1 if ("flash" in low and "lite" in low) else 0
+            is_flash = 1 if "flash" in low else 0
+            return (is_flash_lite, is_flash, m_name)
+
+        found = sorted(set(found), key=_rank, reverse=True)
+        _DISCOVERED_MODELS_CACHE[cache_key] = found
+        _log(f"Discovered Gemini models: {found[:6]}")
+    except Exception as e:
+        _log(f"Model discovery failed: {type(e).__name__}: {e}")
+    return found
 
 
 def _extract_query_matched_products(rec_df: pd.DataFrame, user_message: str) -> pd.DataFrame:
@@ -338,9 +393,10 @@ def _call_groq_backup(
             if choices:
                 txt = str(choices[0].get("message", {}).get("content", "")).strip()
                 if txt:
+                    _log("Success via Groq llama-3.3-70b-versatile")
                     return txt
     except Exception as e:
-        print(f"[StockPulse AI] Groq backup error: {e}")
+        _log(f"Groq backup failed: {type(e).__name__}: {e}")
     return None
 
 
@@ -394,23 +450,26 @@ def _build_local_data_fallback(
     cost_col = "unit_cost" if "unit_cost" in rec_df.columns else "unit_price"
     perish_count = int(rec_df["is_perishable"].sum()) if "is_perishable" in rec_df.columns else 0
 
-    # 1. Safety / reliability / confirmation questions (e.g., "awlak wena ekak nadda?", "is this safe?")
-    if any(k in msg_low for k in ("awlak", "awl", "safe", "sure", "risk", "problem", "trust", "විශ්වාස", "අවුලක්", "ප්‍රශ්නයක්", "හරිද")):
+    # 1. Safety / loss / risk / reliability questions
+    if any(k in msg_low for k in (
+        "awlak", "awl", "paadu", "padu", "loss", "safe", "sure", "risk", "problem",
+        "trust", "විශ්වාස", "අවුලක්", "ප්‍රශ්නයක්", "පාඩු", "හරිද",
+    )):
         tot_budget = float(rec_df["est_order_cost_lkr"].sum())
         if is_si:
             return (
-                "**මේ නිර්දේශ ඔබේ සැබෑ විකුණුම් දත්ත මත පදනම් වී ඇති නිසා ආරක්ෂිතයි — නමුත් ඇණවුම් කිරීමට පෙර මේ කරුණු 4 පරීක්ෂා කරන්න:**\n\n"
-                f"- **ආරක්ෂිත තොග (Safety Stock {safety_stock_pct}%):** හදිසි ඉල්ලුම් වැඩිවීම් වලට මුහුණ දෙන්න අමතර තොගයක් ඇතුළත් කර ඇත.\n"
+                "**මේ නිර්දේශ ඔබේ සැබෑ විකුණුම් දත්ත මත පදනම් වී ඇති නිසා පාඩු වීමේ අවදානම අවමයි — නමුත් අවසන් ඇණවුම දැමීමට පෙර මේ කරුණු 4 බලන්න:**\n\n"
+                f"- **ආරක්ෂිත තොග (Safety Stock {safety_stock_pct}%):** හදිසි ඉල්ලුම් වැඩිවීම් නිසා බඩු ඉවර වීම වළක්වන්න අමතර තොගයක් ඇතුළත් කර ඇත.\n"
                 f"- **නරක් වන භාණ්ඩ (Perishables):** කල් ඉකුත් වන භාණ්ඩ ({perish_count} items) සඳහා ඇණවුම් ප්‍රමාණය ස්වයංක්‍රීයව සීමා කර ඇත.\n"
-                f"- **මුදල් ප්‍රවාහය (Cash Flow):** මුළු ඇස්තමේන්තු වියදම **රු. {tot_budget:,.0f}** වේ. අයවැය සීමිත නම් මුලින්ම හදිසි භාණ්ඩ ({len(urgent_df)} items) පමණක් ඇණවුම් කරන්න.\n"
-                "- **අවසන් පරීක්ෂාව:** සැපයුම්කරුවන්ගේ නව මිල වෙනස්වීම්, ගබඩා ඉඩකඩ, සහ ඉදිරි උත්සව සමයන් අනුව What-if Slider එකෙන් ප්‍රමාණ adjust කරගන්න."
+                f"- **මුදල් ප්‍රවාහය (Cash Flow):** මුළු ඇස්තමේන්තු වියදම **රු. {tot_budget:,.0f}** වේ. අයවැය සීමිත නම් මුලින්ම හදිසි භාණ්ඩ ({len(urgent_df)} items) පමණක් ගන්න.\n"
+                "- **අවසන් පරීක්ෂාව:** සැපයුම්කරුවන්ගේ අලුත් මිල වෙනස්වීම් සහ ඉදිරි උත්සව සමයන් අනුව What-if Slider එකෙන් ප්‍රමාණ adjust කරගන්න."
             )
         return (
-            "**These recommendations are grounded in your historical sales data, and you can safely use them as a baseline — just double-check 4 things before placing the final PO:**\n\n"
-            f"- **Safety Stock ({safety_stock_pct}% buffer):** Already included to protect against sudden demand spikes.\n"
-            f"- **Perishable Protection:** Short shelf-life items ({perish_count} items) are automatically capped to prevent spoilage.\n"
+            "**These recommendations are grounded in your historical sales data to minimize both stockouts and dead-stock losses — just double-check 4 things before placing the final PO:**\n\n"
+            f"- **Safety Stock ({safety_stock_pct}% buffer):** Protects against sudden demand spikes without over-ordering.\n"
+            f"- **Perishable Protection:** Short shelf-life items ({perish_count} items) are automatically capped to prevent spoilage losses.\n"
             f"- **Cash Flow:** Total estimated budget is **LKR {tot_budget:,.0f}**. If cash is tight, prioritize the **{len(urgent_df)} urgent items** first.\n"
-            "- **Final Check:** Verify recent supplier price changes, storage space, and upcoming holidays (use the What-if Demand Slider if you expect a seasonal jump)."
+            "- **Final Check:** Verify recent supplier price changes, storage space, and upcoming holidays using the What-if Demand Slider."
         )
 
     # 2. WhatsApp PO request
@@ -596,6 +655,78 @@ def _build_local_data_fallback(
     return "\n".join(lines)
 
 
+def _try_gemini_model(
+    client: genai.Client,
+    cache_key: str,
+    model_name: str,
+    contents: list,
+    system_instruction: str,
+    deadline: float,
+) -> tuple[str | None, bool]:
+    """Try one Gemini model. Returns (reply_text_or_None, is_bad_key)."""
+    remaining = deadline - time.monotonic()
+    if remaining < 2.0:
+        return None, False
+
+    call_timeout = min(_PER_MODEL_TIMEOUT_SEC, remaining)
+    try:
+        gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=True)
+        response = _run_with_timeout(
+            lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
+                model=m,
+                contents=contents,
+                config=cfg,
+            ),
+            timeout_sec=call_timeout,
+        )
+        reply_txt = _extract_response_text(response)
+        if reply_txt:
+            _WORKING_MODEL_CACHE[cache_key] = model_name
+            _MODEL_COOLDOWN_UNTIL.pop(f"{cache_key}:{model_name}", None)
+            _log(f"Success via Gemini {model_name}")
+            return reply_txt, False
+        _log(f"Gemini {model_name} returned empty text")
+    except Exception as e:
+        _log(f"Gemini {model_name} error: {type(e).__name__}: {e}")
+        err_lower = str(e).lower()
+
+        if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
+            _NO_THINKING_CONFIG_MODELS.add(model_name)
+            rem2 = deadline - time.monotonic()
+            if rem2 >= 3.0:
+                try:
+                    gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=False)
+                    response = _run_with_timeout(
+                        lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
+                            model=m,
+                            contents=contents,
+                            config=cfg,
+                        ),
+                        timeout_sec=min(_PER_MODEL_TIMEOUT_SEC, rem2),
+                    )
+                    reply_txt = _extract_response_text(response)
+                    if reply_txt:
+                        _WORKING_MODEL_CACHE[cache_key] = model_name
+                        _log(f"Success via Gemini {model_name} (no thinking_config)")
+                        return reply_txt, False
+                except Exception as inner_e:
+                    _log(f"Gemini {model_name} retry error: {type(inner_e).__name__}: {inner_e}")
+                    e = inner_e
+
+        if _is_bad_key_error(e):
+            return None, True
+        if _is_dead_model_error(e):
+            _DEAD_MODELS.add(model_name)
+            if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                _WORKING_MODEL_CACHE.pop(cache_key, None)
+        elif _is_transient_error(e):
+            _MODEL_COOLDOWN_UNTIL[f"{cache_key}:{model_name}"] = time.time() + _COOLDOWN_SEC
+            if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
+                _WORKING_MODEL_CACHE.pop(cache_key, None)
+
+    return None, False
+
+
 def ask_inventory_assistant(
     api_key: str,
     chat_history: list[dict],
@@ -672,7 +803,10 @@ def ask_inventory_assistant(
         _RESPONSE_CACHE[cache_sig] = reply_text
         return reply_text
 
-    # Layer 1: Fast Gemini pass (capped at _MAX_TOTAL_WAIT_SEC, max 2 models)
+    if not api_keys:
+        _log("WARNING: No GEMINI_API_KEY found in Streamlit Secrets or environment!")
+
+    # Layer 1: Fast Gemini pass + automatic model discovery fallback
     for clean_key in api_keys:
         if deadline - time.monotonic() < 2.0:
             break
@@ -687,67 +821,35 @@ def ask_inventory_assistant(
 
         now = time.time()
         ready_models = [m for m in models_to_try if _MODEL_COOLDOWN_UNTIL.get(f"{cache_key}:{m}", 0.0) <= now]
-        if not ready_models:
-            continue
 
+        key_invalid = False
+        tried: set[str] = set()
         for model_name in ready_models[:2]:
-            remaining = deadline - time.monotonic()
-            if remaining < 2.0:
+            tried.add(model_name)
+            reply_txt, bad_key = _try_gemini_model(
+                client, cache_key, model_name, contents, system_instruction, deadline
+            )
+            if reply_txt:
+                return _save_cache(reply_txt)
+            if bad_key:
+                key_invalid = True
                 break
-            call_timeout = min(_PER_MODEL_TIMEOUT_SEC, remaining)
 
-            try:
-                gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=True)
-                response = _run_with_timeout(
-                    lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
-                        model=m,
-                        contents=contents,
-                        config=cfg,
-                    ),
-                    timeout_sec=call_timeout,
+        # If fast models failed and key is valid, discover available models on this key
+        if not key_invalid and (deadline - time.monotonic()) >= 4.0:
+            discovered = _discover_fallback_models(client, cache_key, timeout_sec=4.0)
+            for model_name in discovered:
+                if model_name in tried or model_name in _DEAD_MODELS:
+                    continue
+                if _MODEL_COOLDOWN_UNTIL.get(f"{cache_key}:{model_name}", 0.0) > time.time():
+                    continue
+                reply_txt, bad_key = _try_gemini_model(
+                    client, cache_key, model_name, contents, system_instruction, deadline
                 )
-                reply_txt = _extract_response_text(response)
                 if reply_txt:
-                    _WORKING_MODEL_CACHE[cache_key] = model_name
-                    _MODEL_COOLDOWN_UNTIL.pop(f"{cache_key}:{model_name}", None)
                     return _save_cache(reply_txt)
-            except Exception as e:
-                print(f"[StockPulse AI] Gemini {model_name} error: {e}")
-                err_lower = str(e).lower()
-
-                if "thinking" in err_lower and ("invalid" in err_lower or "400" in err_lower or "unknown" in err_lower):
-                    _NO_THINKING_CONFIG_MODELS.add(model_name)
-                    rem2 = deadline - time.monotonic()
-                    if rem2 >= 3.0:
-                        try:
-                            gen_cfg = _build_gen_config(system_instruction, model_name, use_thinking_cap=False)
-                            response = _run_with_timeout(
-                                lambda m=model_name, cfg=gen_cfg: client.models.generate_content(
-                                    model=m,
-                                    contents=contents,
-                                    config=cfg,
-                                ),
-                                timeout_sec=min(_PER_MODEL_TIMEOUT_SEC, rem2),
-                            )
-                            reply_txt = _extract_response_text(response)
-                            if reply_txt:
-                                _WORKING_MODEL_CACHE[cache_key] = model_name
-                                return _save_cache(reply_txt)
-                        except Exception as inner_e:
-                            print(f"[StockPulse AI] Gemini {model_name} retry error: {inner_e}")
-                            e = inner_e
-
-                if _is_bad_key_error(e):
+                if bad_key:
                     break
-                elif _is_dead_model_error(e):
-                    _DEAD_MODELS.add(model_name)
-                    if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                        _WORKING_MODEL_CACHE.pop(cache_key, None)
-                elif _is_transient_error(e):
-                    _MODEL_COOLDOWN_UNTIL[f"{cache_key}:{model_name}"] = time.time() + _COOLDOWN_SEC
-                    if _WORKING_MODEL_CACHE.get(cache_key) == model_name:
-                        _WORKING_MODEL_CACHE.pop(cache_key, None)
-                continue
 
     # Layer 2: Optional Groq backup (only if time remains & key exists)
     rem_groq = deadline - time.monotonic()
@@ -757,6 +859,7 @@ def ask_inventory_assistant(
             return _save_cache(groq_reply)
 
     # Layer 3: Instant deterministic fallback (exact numbers directly from rec_df)
+    _log("Falling back to local deterministic engine")
     return _build_local_data_fallback(
         rec_df=rec_df,
         audit_report=audit_report,
