@@ -77,6 +77,191 @@ def _guess_optional_index(columns: list[str], keywords: list[str]) -> int:
     return 0
 
 
+def _diagnose_file_read_error(file_name: str, err_text: str, lang: str) -> str:
+    low = (err_text or "").lower()
+    is_si = lang == "සිංහල"
+
+    if any(k in low for k in ("emptydataerror", "no columns to parse", "empty file", "0 bytes")):
+        return (
+            f"**`{file_name}` හිස් file එකකි (Empty File):** මෙම file එක තුළ කිසිදු දත්තයක් හෝ තීරුවක් හමු නොවීය."
+            if is_si
+            else f"**`{file_name}` is empty:** No rows or columns were found inside this file."
+        )
+    if any(k in low for k in ("encrypted", "password", "decryption")):
+        return (
+            f"**`{file_name}` Password-Protected file එකකි:** කරුණාකර Excel වලින් password ආරක්ෂාව ඉවත් කර නැවත upload කරන්න."
+            if is_si
+            else f"**`{file_name}` is password-protected:** Please remove the Excel password protection and upload again."
+        )
+    if any(k in low for k in ("utf-8", "codec", "decode", "unicodedecodeerror")):
+        return (
+            f"**`{file_name}` හි අකුරු Format (Encoding) ගැටලුවක් ඇත:** CSV file එක Excel වලින් open කර **CSV UTF-8** හෝ **Excel Workbook (.xlsx)** ලෙස save කර නැවත upload කරන්න."
+            if is_si
+            else f"**`{file_name}` has an unsupported text encoding:** Open it in Excel and save as **CSV UTF-8** or **Excel (.xlsx)**, then re-upload."
+        )
+    if any(k in low for k in ("badzipfile", "not a zip", "zipfile", "bof", "corrupt", "unsupported format", "cannot be determined")):
+        return (
+            f"**`{file_name}` කියවිය නොහැක (Corrupted හෝ වැරදි file format එකකි):** මෙය සැබෑ `.xlsx` / `.xls` / `.csv` file එකක් නොවීමට හෝ හානි වී තිබීමට ඉඩ ඇත. Excel වලින් open කර අලුතින් `.xlsx` ලෙස Save As කර upload කරන්න."
+            if is_si
+            else f"**`{file_name}` could not be read (corrupted or unsupported format):** The file may be damaged or not a genuine `.xlsx`/`.xls`/`.csv` file. Re-save it as a fresh `.xlsx` in Excel and try again."
+        )
+    if any(k in low for k in ("parsererror", "tokenizing", "expected", "delimiter")):
+        return (
+            f"**`{file_name}` හි CSV ව්‍යුහය කැඩී ඇත (Broken CSV format):** සමහර පේළි වල තීරු ගණන වෙනස් හෝ වැරදි commas/quotes ඇත. Excel වලින් open කර `.xlsx` ලෙස save කර upload කරන්න."
+            if is_si
+            else f"**`{file_name}` has malformed CSV rows:** Some lines have mismatched columns or broken quotes. Open it in Excel, save as `.xlsx`, and re-upload."
+        )
+
+    short_err = err_text[:180]
+    return (
+        f"**`{file_name}` කියවීමට නොහැකි විය:** වලංගු CSV හෝ Excel (`.xlsx`) sales file එකක් දැයි පරීක්ෂා කරන්න. (`{short_err}`)"
+        if is_si
+        else f"**Could not read `{file_name}`:** Please verify it is a valid CSV or Excel (`.xlsx`) sales file. (`{short_err}`)"
+    )
+
+
+def _inspect_date_series(series: pd.Series) -> tuple[int, int, int]:
+    """Return (sample_size, valid_date_count, unique_valid_days)."""
+    non_null = series.dropna()
+    if non_null.empty:
+        return 0, 0, 0
+
+    sample = non_null.head(5000)
+    if pd.api.types.is_datetime64_any_dtype(sample):
+        valid_dates = sample[(sample.dt.year >= 1990) & (sample.dt.year <= 2100)]
+        return len(sample), len(valid_dates), int(valid_dates.dt.normalize().nunique())
+
+    if pd.api.types.is_bool_dtype(sample):
+        return len(sample), 0, 0
+
+    if pd.api.types.is_numeric_dtype(sample):
+        nums = pd.to_numeric(sample, errors="coerce").dropna()
+        if nums.empty:
+            return len(sample), 0, 0
+        is_yyyymmdd = nums.between(19900101, 20991231) & (nums % 1 == 0)
+        if is_yyyymmdd.mean() < 0.5:
+            return len(sample), 0, 0
+        parsed = pd.to_datetime(nums.astype(int).astype(str), format="%Y%m%d", errors="coerce")
+        valid_dates = parsed.dropna()
+        return len(sample), len(valid_dates), int(valid_dates.dt.normalize().nunique())
+
+    str_sample = sample.astype(str).str.strip()
+    try:
+        parsed = pd.to_datetime(str_sample, errors="coerce", format="mixed")
+    except (TypeError, ValueError):
+        parsed = pd.to_datetime(str_sample, errors="coerce")
+    valid_mask = parsed.notna() & (parsed.dt.year >= 1990) & (parsed.dt.year <= 2100)
+    valid_dates = parsed[valid_mask]
+    return len(sample), len(valid_dates), int(valid_dates.dt.normalize().nunique())
+
+
+def _inspect_quantity_series(series: pd.Series) -> tuple[int, int, int]:
+    """Return (sample_size, numeric_count, positive_count)."""
+    non_null = series.dropna()
+    if non_null.empty:
+        return 0, 0, 0
+
+    sample = non_null.head(5000)
+    if pd.api.types.is_bool_dtype(sample):
+        return len(sample), 0, 0
+
+    if pd.api.types.is_numeric_dtype(sample):
+        nums = pd.to_numeric(sample, errors="coerce")
+    else:
+        cleaned = (
+            sample.astype(str)
+            .str.replace(",", "", regex=False)
+            .str.replace(r"(?i)\b(lkr|rs\.?|usd|units?|pcs|nos)\b", "", regex=True)
+            .str.strip()
+        )
+        nums = pd.to_numeric(cleaned, errors="coerce")
+
+    return len(sample), int(nums.notna().sum()), int((nums > 0).sum())
+
+
+def _validate_mapped_dataset(
+    raw_df: pd.DataFrame,
+    column_map: dict,
+    lang: str,
+) -> tuple[list[str], list[str]]:
+    """Validate mapped dataset before running cleaning/forecasting. Returns (blocking_errors, soft_warnings)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    is_si = lang == "සිංහල"
+
+    cols = [str(c) for c in raw_df.columns]
+    unnamed_ratio = sum(1 for c in cols if c.strip().lower().startswith("unnamed:")) / max(1, len(cols))
+    if unnamed_ratio >= 0.5:
+        errors.append(
+            "**1 වෙනි පේළියේ තීරු නම් (Column Headers) හමු නොවීය:** මෙම Excel file එකේ උඩින් මාතෘකා පේළි හෝ හිස් පේළි තිබෙන බව පෙනේ (`Unnamed:` තීරු වැඩියි). තීරු නම් **1 වෙනි පේළියට (Row 1)** ගෙන නැවත upload කරන්න."
+            if is_si
+            else "**Column headers are missing on Row 1:** Most columns appear as `Unnamed:`, which usually means there are title banners or blank rows at the top of the sheet. Move the table headers to **Row 1** and re-upload."
+        )
+
+    col_date = column_map["date"]
+    col_prod = column_map["product"]
+    col_qty = column_map["quantity"]
+
+    if len({col_date, col_prod, col_qty}) < 3:
+        errors.append(
+            f"**අනිවාර්ය තීරු 3 වෙනස් විය යුතුය:** දැනට Date (`{col_date}`), Product (`{col_prod}`), සහ Quantity (`{col_qty}`) සඳහා එකම තීරුවක් තේරී ඇත. **File Upload සහ සැකසුම් → තීරු සකසන්න** වෙතින් වෙනස් තීරු 3ක් තෝරන්න."
+            if is_si
+            else f"**Date, Product, and Quantity must be 3 different columns:** Currently mapped to Date (`{col_date}`), Product (`{col_prod}`), Quantity (`{col_qty}`). Update them in **Upload & Settings → Column Mapping**."
+        )
+        return errors, warnings
+
+    # 1. Check Date column
+    d_total, d_valid, unique_days = _inspect_date_series(raw_df[col_date])
+    date_ratio = d_valid / max(1, d_total)
+    if d_total == 0 or d_valid == 0 or date_ratio < 0.2:
+        sample_vals = ", ".join(str(v)[:20] for v in raw_df[col_date].dropna().head(3).tolist()) or "Empty"
+        errors.append(
+            f"**වලංගු දින (Date) හමු නොවීය (`{col_date}` තීරුව):** තෝරාගත් තීරුවේ ඇත්තේ දින නොවේ (උදා: `{sample_vals}`). ඔබේ file එකේ විකුණුම් දිනය ඇති තීරුව **Column Mapping** වෙතින් තෝරන්න; දින තීරුවක් නොමැති නම් අනාවැකි (forecast) කළ නොහැක."
+            if is_si
+            else f"**No valid dates found in `{col_date}`:** Sample values look like `{sample_vals}`. Select the actual sales date column under **Upload & Settings → Column Mapping** (sales history with dates is required for forecasting)."
+        )
+    elif unique_days < 2:
+        errors.append(
+            f"**දත්ත ඇත්තේ එක් දිනක (1 day) පමණි (`{col_date}`):** ඉල්ලුම් අනාවැකි (Forecasting) ගණනය කිරීමට අවම වශයෙන් විවිධ දින කිහිපයක විකුණුම් ඉතිහාසයක් අවශ්‍ය වේ."
+            if is_si
+            else f"**Only 1 unique date found in `{col_date}`:** Time-series demand forecasting requires sales history across multiple days (ideally 2–4+ weeks)."
+        )
+    elif unique_days < 14:
+        warnings.append(
+            f"මෙම file එකේ ඇත්තේ **දින {unique_days}ක** විකුණුම් දත්ත පමණි. වඩාත් නිවැරදි අනාවැකි සඳහා අවම වශයෙන් සති 3–4කවත් දෛනික දත්ත upload කිරීම සුදුසුයි."
+            if is_si
+            else f"This file only spans **{unique_days} unique days** of sales. Forecasts will still run, but 3–4+ weeks of daily history produces much more accurate projections."
+        )
+
+    # 2. Check Product column
+    prod_non_empty = int(raw_df[col_prod].dropna().astype(str).str.strip().ne("").sum())
+    if prod_non_empty == 0:
+        errors.append(
+            f"**භාණ්ඩ නම් (Product) හිස්ය (`{col_prod}` තීරුව):** මෙම තීරුවේ භාණ්ඩ නම් කිසිවක් නොමැත. **Column Mapping** වෙතින් නිවැරදි Product තීරුව තෝරන්න."
+            if is_si
+            else f"**Product column `{col_prod}` is empty:** No product names were found. Select the correct product column under **Upload & Settings → Column Mapping**."
+        )
+
+    # 3. Check Quantity column
+    q_total, q_num, q_pos = _inspect_quantity_series(raw_df[col_qty])
+    qty_ratio = q_num / max(1, q_total)
+    if q_total == 0 or q_num == 0 or qty_ratio < 0.2:
+        sample_vals = ", ".join(str(v)[:20] for v in raw_df[col_qty].dropna().head(3).tolist()) or "Empty"
+        errors.append(
+            f"**වලංගු විකුණුම් ප්‍රමාණ (Quantity) හමු නොවීය (`{col_qty}` තීරුව):** මෙම තීරුවේ සංඛ්‍යා (numbers) වෙනුවට වෙනත් අගයන් ඇත (උදා: `{sample_vals}`). **Column Mapping** වෙතින් නිවැරදි Quantity / Units Sold තීරුව තෝරන්න."
+            if is_si
+            else f"**No valid numeric quantities found in `{col_qty}`:** Sample values look like `{sample_vals}`. Select the numeric sales quantity column under **Upload & Settings → Column Mapping**."
+        )
+    elif q_pos == 0:
+        errors.append(
+            f"**ධන විකුණුම් ප්‍රමාණ (Positive Sales) නොමැත (`{col_qty}` තීරුව):** සියලුම අගයන් 0 හෝ ඍණ අගයන් බැවින් ඉල්ලුම අනාවැකි කළ නොහැක."
+            if is_si
+            else f"**No positive sales quantities found in `{col_qty}`:** All values are zero or negative, so demand cannot be forecasted."
+        )
+
+    return errors, warnings
+
+
 @st.cache_data(show_spinner=False)
 def load_cached_file(file_bytes: bytes, file_name: str) -> pd.DataFrame:
     buf = io.BytesIO(file_bytes)
@@ -130,6 +315,8 @@ if "uploaded_files_store" not in st.session_state:
     st.session_state.uploaded_files_store = {}
 if "seen_upload_sigs" not in st.session_state:
     st.session_state.seen_upload_sigs = set()
+if "upload_errors" not in st.session_state:
+    st.session_state.upload_errors = []
 if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
 if "use_demo_toggle" not in st.session_state:
@@ -142,6 +329,7 @@ def _remove_single_file(file_id: str):
     st.session_state.uploaded_files_store.pop(file_id, None)
     st.session_state.seen_upload_sigs.discard(file_id)
     st.session_state.pop(f"sel_file_{file_id}", None)
+    st.session_state.upload_errors = []
     st.session_state.uploader_key += 1
     st.session_state.chat_messages = []
     st.session_state.pending_prompt = None
@@ -152,6 +340,7 @@ def _reset_all_data():
         st.session_state.pop(f"sel_file_{fid}", None)
     st.session_state.uploaded_files_store = {}
     st.session_state.seen_upload_sigs = set()
+    st.session_state.upload_errors = []
     st.session_state.use_demo_toggle = False
     st.session_state.uploader_key += 1
     st.session_state.chat_messages = []
@@ -263,27 +452,44 @@ with top_actions:
             col_map_placeholder = st.container()
 
 if uploaded_files:
-    added_any = False
-    for uf in uploaded_files:
-        fid = f"{uf.name}:{uf.size}"
-        if fid not in st.session_state.seen_upload_sigs:
+    new_in_batch = [
+        uf for uf in uploaded_files
+        if f"{uf.name}:{uf.size}" not in st.session_state.seen_upload_sigs
+    ]
+    if new_in_batch:
+        st.session_state.upload_errors = []
+        added_any = False
+        failed_any = False
+        for uf in new_in_batch:
+            fid = f"{uf.name}:{uf.size}"
+            st.session_state.seen_upload_sigs.add(fid)
             try:
                 new_df = load_cached_file(uf.getvalue(), uf.name)
+                if new_df is None or new_df.empty:
+                    st.session_state.upload_errors.append(
+                        {"name": uf.name, "err": "EmptyDataError: No rows found"}
+                    )
+                    failed_any = True
+                    continue
                 st.session_state.uploaded_files_store[fid] = {
                     "name": uf.name,
                     "rows": len(new_df),
                     "df": new_df,
                     "selected": True,
                 }
-                st.session_state.seen_upload_sigs.add(fid)
                 added_any = True
             except Exception as e:
-                st.error(f"{t['err_read']} ({uf.name}): {e}")
-    if added_any:
-        st.session_state.force_disable_demo = True
-        st.session_state.chat_messages = []
-        st.session_state.pending_prompt = None
-        st.rerun()
+                st.session_state.upload_errors.append({"name": uf.name, "err": str(e)})
+                failed_any = True
+
+        if added_any:
+            st.session_state.force_disable_demo = True
+            st.session_state.chat_messages = []
+            st.session_state.pending_prompt = None
+            st.rerun()
+        elif failed_any:
+            st.session_state.uploader_key += 1
+            st.rerun()
 
 selected_items = [
     item
@@ -356,13 +562,30 @@ with n4:
         st.session_state.active_view = "assistant"
         st.rerun()
 with n_reset:
-    if raw_df is not None or st.session_state.uploaded_files_store:
+    if raw_df is not None or st.session_state.uploaded_files_store or st.session_state.upload_errors:
         st.button(
             t["reset_data_btn"],
             use_container_width=True,
             on_click=_reset_all_data,
             key="nav_clear_data_btn",
         )
+
+if st.session_state.upload_errors:
+    err_lines = [
+        "• " + _diagnose_file_read_error(item["name"], item["err"], lang_choice)
+        for item in st.session_state.upload_errors
+    ]
+    err_hdr = (
+        "**සමහර Files කියවීමට නොහැකි විය:**"
+        if lang_choice == "සිංහල"
+        else "**Unable to read uploaded file(s):**"
+    )
+    err_tip = (
+        "\n\n*ඉඟිය: නිවැරදි format එක බලාගැනීමට **File Upload සහ සැකසුම් → Blank Excel Template** download කර බලන්න.*"
+        if lang_choice == "සිංහල"
+        else "\n\n*Tip: Download the **Blank Excel Template** inside **Upload & Settings** to see the exact expected structure.*"
+    )
+    st.error(err_hdr + "\n\n" + "\n".join(err_lines) + err_tip)
 
 if schema_mismatch:
     file_names_str = ", ".join(f"`{item['name']}`" for item in selected_items)
@@ -388,8 +611,29 @@ if raw_df is None:
             else "විශ්ලේෂණය ආරම්භ කිරීමට 'File Upload සහ සැකසුම්' තුළින් අවම වශයෙන් එක් file එකක්වත් තෝරන්න (✓)."
         )
         st.info(msg)
-    else:
+    elif not st.session_state.upload_errors:
         st.info(t["no_data_info"])
+    st.stop()
+
+if raw_df.empty or len(raw_df.columns) < 3:
+    found_cols = ", ".join(f"`{c}`" for c in raw_df.columns) if len(raw_df.columns) > 0 else "None"
+    if lang_choice == "සිංහල":
+        st.error(
+            f"**මෙම file එක StockPulse විශ්ලේෂණය සඳහා නොගැලපේ (තීරු {len(raw_df.columns)}ක් පමණයි හමුවුණේ):**\n\n"
+            f"• අවම වශයෙන් **තීරු 3ක්** අවශ්‍ය වේ: **Date (දිනය)**, **Product (භාණ්ඩය)**, සහ **Quantity (විකුණුණු ගණන)**.\n"
+            f"• දැනට හමුවූ තීරු: {found_cols}\n\n"
+            "• නිවැරදි ආකෘතිය සඳහා **File Upload සහ සැකසුම් → Blank Excel Template** download කර බලන්න."
+        )
+    else:
+        st.error(
+            f"**This dataset is not compatible with StockPulse (only {len(raw_df.columns)} column(s) found):**\n\n"
+            "• At least **3 required columns** are needed: **Date**, **Product**, and **Quantity Sold**.\n"
+            f"• Detected columns: {found_cols}\n\n"
+            "• Download the **Blank Excel Template** inside **Upload & Settings** to see the required format."
+        )
+    if not raw_df.empty:
+        with st.expander("Preview of uploaded file (first 5 rows)" if lang_choice == "English" else "උඩුගත කළ file එකේ පළමු පේළි 5"):
+            st.dataframe(raw_df.head(5), use_container_width=True)
     st.stop()
 
 cols = list(raw_df.columns)
@@ -417,6 +661,26 @@ with col_map_placeholder:
         "shelf_life": None if col_shelf == t["opt_none"] else col_shelf,
     }
 
+val_errors, val_warnings = _validate_mapped_dataset(raw_df, column_map, lang_choice)
+if val_errors:
+    hdr = (
+        "**මෙම Dataset එක විශ්ලේෂණය කළ නොහැක — පහත ගැටලු හමු විය:**"
+        if lang_choice == "සිංහල"
+        else "**Cannot analyze this dataset — please review the issue(s) below:**"
+    )
+    fix_hint = (
+        "\n\n*හදාගන්න විදිහ: ඔබේ file එකේ තීරු නම් වෙනස් නම් ඉහළ ඇති **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** වලින් නිවැරදි Date / Product / Quantity තීරු තෝරන්න. නැතහොත් **Blank Excel Template** එක භාවිතා කරන්න.*"
+        if lang_choice == "සිංහල"
+        else "\n\n*How to fix: If your file uses different column names, open **Upload & Settings → Column Mapping** and select the right Date, Product, and Quantity columns — or use the **Blank Excel Template**.*"
+    )
+    st.error(hdr + "\n\n" + "\n".join(f"• {e}" for e in val_errors) + fix_hint)
+    with st.expander("Preview of uploaded file (first 5 rows)" if lang_choice == "English" else "උඩුගත කළ file එකේ පළමු පේළි 5"):
+        st.dataframe(raw_df.head(5), use_container_width=True)
+    st.stop()
+
+for warn_msg in val_warnings:
+    st.warning(warn_msg)
+
 try:
     spinner_msg = "Updating demand projections..." if lang_choice == "English" else "ඉල්ලුම් අනාවැකි යාවත්කාලීන වෙමින්..."
     with st.spinner(spinner_msg):
@@ -443,11 +707,36 @@ try:
         perishable_max_days=perishable_max_days,
     )
 except Exception as e:
-    st.error(f"{t['err_process']}: {e}")
+    if lang_choice == "සිංහල":
+        st.error(
+            "**දත්ත සැකසීමේදී ගැටලුවක් ඇතිවිය:** මෙම file එකේ දත්ත ආකෘතිය StockPulse හා නොගැලපේ.\n\n"
+            "• **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** වල Date, Product, සහ Quantity තීරු නිවැරදිව තේරී ඇත්දැයි පරීක්ෂා කරන්න."
+        )
+    else:
+        st.error(
+            "**Unable to process this dataset:** The data format could not be parsed cleanly.\n\n"
+            "• Double-check **Upload & Settings → Column Mapping** to verify Date, Product, and Quantity are mapped to the right columns."
+        )
+    with st.expander("Technical error details" if lang_choice == "English" else "තාක්ෂණික දෝෂ විස්තර"):
+        st.code(str(e))
     st.stop()
 
 if rec_df.empty:
-    st.warning(t["empty_rec_warn"])
+    orig_r = audit_report.get("original_rows", len(raw_df))
+    inv_d = audit_report.get("invalid_dates_removed", 0)
+    inv_q = audit_report.get("invalid_qty_removed", 0)
+    if lang_choice == "සිංහල":
+        st.warning(
+            f"**වලංගු විකුණුම් දත්ත ඉතිරි නොවීය:** මුළු පේළි {orig_r:,}න් වලංගු නොවන දින පේළි **{inv_d:,}** ක් සහ වලංගු නොවන ප්‍රමාණ පේළි **{inv_q:,}** ක් ඉවත් වූ පසු විශ්ලේෂණය කිරීමට දත්ත ඉතිරි නොවීය.\n\n"
+            "• කරුණාකර **File Upload සහ සැකසුම් → තීරු සකසන්න (Column Mapping)** පරීක්ෂා කරන්න."
+        )
+    else:
+        st.warning(
+            f"**No valid sales rows remained after cleaning:** Out of {orig_r:,} rows, **{inv_d:,}** had invalid dates and **{inv_q:,}** had invalid quantities.\n\n"
+            "• Please check **Upload & Settings → Column Mapping** and verify your file contains valid sales records."
+        )
+    with st.expander("Preview of uploaded file (first 5 rows)" if lang_choice == "English" else "උඩුගත කළ file එකේ පළමු පේළි 5"):
+        st.dataframe(raw_df.head(5), use_container_width=True)
     st.stop()
 
 action_col = "action_en" if lang_choice == "English" else "action_si"
