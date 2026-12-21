@@ -40,19 +40,264 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-components.html(
-    """
-    <script>
-    const meta = window.parent.document.querySelector('meta[name="viewport"]');
-    if (meta) {
-        meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');
-    }
-    </script>
-    """,
-    height=0,
-)
-
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+
+
+def _inject_client_enhancements() -> None:
+    """Configure mobile zoom viewport and install a persistent close button ('×') on every st.popover."""
+    components.html(
+        r"""
+        <script>
+        (function () {
+          try {
+            const win = window.parent;
+            const doc = win.document;
+
+            // Allow pinch-to-zoom on mobile devices
+            const meta = doc.querySelector('meta[name="viewport"]');
+            if (meta) {
+              meta.setAttribute(
+                "content",
+                "width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes"
+              );
+            }
+
+            const VERSION = "v3";
+            if (win.__spPopoverVersion === VERSION && win.__spPopoverInParentRealm === true) {
+              if (typeof win.__spAttachPopoverCloseButtons === "function") {
+                win.__spAttachPopoverCloseButtons();
+              }
+              return;
+            }
+
+            function installInParent(w, d, inParentRealm) {
+              const VER = "v3";
+              const STYLE_ID = "stockpulse-popover-close-style";
+              const ROW_CLASS = "sp-popover-close-row";
+              const BTN_CLASS = "sp-popover-close-btn";
+
+              // Clean up any previous observers or listeners
+              if (w.__spPopoverObserver) {
+                try { w.__spPopoverObserver.disconnect(); } catch (_) {}
+                w.__spPopoverObserver = null;
+              }
+              if (w.__spPopoverClickHandler) {
+                try { d.removeEventListener("click", w.__spPopoverClickHandler, true); } catch (_) {}
+                w.__spPopoverClickHandler = null;
+              }
+
+              if (w.__spPopoverVersion !== VER) {
+                d.querySelectorAll("." + ROW_CLASS).forEach((el) => el.remove());
+              }
+
+              let style = d.getElementById(STYLE_ID);
+              if (!style) {
+                style = d.createElement("style");
+                style.id = STYLE_ID;
+                d.head.appendChild(style);
+              }
+              style.textContent = `
+                .${ROW_CLASS} {
+                  position: sticky !important;
+                  top: 0 !important;
+                  z-index: 9999 !important;
+                  display: flex !important;
+                  justify-content: flex-end !important;
+                  align-items: center !important;
+                  width: 100% !important;
+                  margin: -4px 0 4px 0 !important;
+                  padding: 0 !important;
+                  background: transparent !important;
+                  pointer-events: none !important;
+                }
+                .${BTN_CLASS} {
+                  pointer-events: auto !important;
+                  width: 28px !important;
+                  height: 28px !important;
+                  min-width: 28px !important;
+                  padding: 0 !important;
+                  border-radius: 999px !important;
+                  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+                  background: rgba(15, 23, 28, 0.92) !important;
+                  backdrop-filter: blur(6px) !important;
+                  -webkit-backdrop-filter: blur(6px) !important;
+                  color: #e2e8f0 !important;
+                  font-size: 16px !important;
+                  font-weight: 600 !important;
+                  line-height: 1 !important;
+                  display: inline-flex !important;
+                  align-items: center !important;
+                  justify-content: center !important;
+                  cursor: pointer !important;
+                  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+                  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
+                  touch-action: manipulation !important;
+                }
+                .${BTN_CLASS}:hover,
+                .${BTN_CLASS}:active {
+                  background: rgba(16, 185, 129, 0.24) !important;
+                  border-color: #10b981 !important;
+                  color: #ffffff !important;
+                }
+                @media (max-width: 640px) {
+                  [data-testid="stPopoverBody"] {
+                    max-width: calc(100vw - 24px) !important;
+                    max-height: 78vh !important;
+                    overflow-y: auto !important;
+                    -webkit-overflow-scrolling: touch !important;
+                  }
+                }
+              `;
+
+              function closePopover(popoverBody) {
+                const isOpen = () => Boolean(popoverBody && popoverBody.isConnected);
+
+                // Release focus from any slider/input/toggle inside the popover first
+                try {
+                  if (
+                    d.activeElement &&
+                    popoverBody &&
+                    popoverBody.contains(d.activeElement) &&
+                    typeof d.activeElement.blur === "function"
+                  ) {
+                    d.activeElement.blur();
+                  }
+                } catch (_) {}
+
+                // 1. Trigger BaseWeb dismissOnClickOutside cleanly on document.body
+                try {
+                  const outsideTarget = d.body || d.documentElement;
+                  const PtrEvent = w.PointerEvent || w.MouseEvent;
+                  outsideTarget.dispatchEvent(
+                    new PtrEvent("pointerdown", {
+                      bubbles: true,
+                      cancelable: true,
+                      view: w,
+                      button: 0,
+                      buttons: 1,
+                      clientX: 0,
+                      clientY: 0,
+                    })
+                  );
+                  ["mousedown", "mouseup", "click"].forEach((evType) => {
+                    outsideTarget.dispatchEvent(
+                      new w.MouseEvent(evType, {
+                        bubbles: true,
+                        cancelable: true,
+                        view: w,
+                        button: 0,
+                        buttons: evType === "mousedown" ? 1 : 0,
+                        clientX: 0,
+                        clientY: 0,
+                      })
+                    );
+                  });
+                } catch (_) {}
+
+                // 2. Fallback: Escape keydown if still open
+                w.setTimeout(() => {
+                  if (!isOpen()) return;
+                  try {
+                    const esc = new w.KeyboardEvent("keydown", {
+                      key: "Escape",
+                      code: "Escape",
+                      keyCode: 27,
+                      which: 27,
+                      bubbles: true,
+                      cancelable: true,
+                    });
+                    d.dispatchEvent(esc);
+                    w.dispatchEvent(esc);
+                    if (popoverBody) popoverBody.dispatchEvent(esc);
+                  } catch (_) {}
+                }, 40);
+
+                // 3. Final fallback: click the expanded popover trigger button
+                w.setTimeout(() => {
+                  if (!isOpen()) return;
+                  const triggers = d.querySelectorAll(
+                    '[data-testid="stPopover"] [aria-expanded="true"], button[data-testid="stPopoverButton"][aria-expanded="true"]'
+                  );
+                  triggers.forEach((el) => {
+                    const btn = el.closest("button") || el.querySelector("button") || el;
+                    if (btn && typeof btn.click === "function") btn.click();
+                  });
+                }, 110);
+              }
+
+              function attachButtons() {
+                const bodies = d.querySelectorAll('[data-testid="stPopoverBody"]');
+                bodies.forEach((body) => {
+                  const existingRow = body.querySelector("." + ROW_CLASS);
+                  if (existingRow) {
+                    if (body.firstChild !== existingRow) {
+                      body.insertBefore(existingRow, body.firstChild);
+                    }
+                    return;
+                  }
+
+                  const row = d.createElement("div");
+                  row.className = ROW_CLASS;
+
+                  const btn = d.createElement("button");
+                  btn.type = "button";
+                  btn.className = BTN_CLASS;
+                  btn.setAttribute("aria-label", "Close");
+                  btn.title = "වසන්න / Close";
+                  btn.textContent = "\u00D7";
+
+                  row.appendChild(btn);
+                  body.insertBefore(row, body.firstChild);
+                });
+              }
+
+              // Single delegated capture listener on document (survives all Streamlit widget reruns)
+              w.__spPopoverClickHandler = function (e) {
+                const target = e.target;
+                const btn = target && target.closest ? target.closest("." + BTN_CLASS) : null;
+                if (!btn) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const body = btn.closest('[data-testid="stPopoverBody"]');
+                closePopover(body);
+              };
+              d.addEventListener("click", w.__spPopoverClickHandler, true);
+
+              const observer = new w.MutationObserver(() => attachButtons());
+              observer.observe(d.body, { childList: true, subtree: true });
+
+              w.__spPopoverObserver = observer;
+              w.__spAttachPopoverCloseButtons = attachButtons;
+              w.__spPopoverVersion = VER;
+              w.__spPopoverInParentRealm = Boolean(inParentRealm);
+              attachButtons();
+            }
+
+            // Inject directly into parent window so script stays alive across all iframe rerenders
+            const oldScript = doc.getElementById("stockpulse-popover-close-script");
+            if (oldScript) oldScript.remove();
+
+            const scriptEl = doc.createElement("script");
+            scriptEl.id = "stockpulse-popover-close-script";
+            scriptEl.textContent = "(" + installInParent.toString() + ")(window, document, true);";
+            doc.head.appendChild(scriptEl);
+
+            // Safety fallback if CSP blocks parent script injection
+            if (win.__spPopoverVersion !== VERSION || !win.__spPopoverInParentRealm) {
+              installInParent(win, doc, false);
+            }
+          } catch (err) {
+            // Silently ignore if iframe sandboxing restricts parent DOM access
+          }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+_inject_client_enhancements()
 
 
 def _get_gemini_api_key() -> str:
@@ -1420,162 +1665,3 @@ else:
             st.session_state.chat_messages.append({"role": "assistant", "content": reply})
             st.session_state.chat_turns_used += 1
             st.rerun()
-
-            import streamlit.components.v1 as components
-
-
-def inject_popover_close_buttons() -> None:
-    """Add a compact sticky '×' close button and mobile scroll bounds to every st.popover."""
-    components.html(
-        """
-        <script>
-        (function () {
-          try {
-            const doc = window.parent.document;
-            const STYLE_ID = "stockpulse-popover-close-style";
-            const ROW_CLASS = "sp-popover-close-row";
-            const BTN_CLASS = "sp-popover-close-btn";
-
-            if (!doc.getElementById(STYLE_ID)) {
-              const style = doc.createElement("style");
-              style.id = STYLE_ID;
-              style.textContent = `
-                .${ROW_CLASS} {
-                  position: sticky !important;
-                  top: 0 !important;
-                  z-index: 9999 !important;
-                  display: flex !important;
-                  justify-content: flex-end !important;
-                  align-items: center !important;
-                  width: 100% !important;
-                  margin: -4px 0 4px 0 !important;
-                  padding: 0 !important;
-                  background: transparent !important;
-                  pointer-events: none !important;
-                }
-                .${BTN_CLASS} {
-                  pointer-events: auto !important;
-                  width: 28px !important;
-                  height: 28px !important;
-                  min-width: 28px !important;
-                  padding: 0 !important;
-                  border-radius: 999px !important;
-                  border: 1px solid rgba(255, 255, 255, 0.22) !important;
-                  background: rgba(15, 23, 28, 0.90) !important;
-                  backdrop-filter: blur(6px) !important;
-                  -webkit-backdrop-filter: blur(6px) !important;
-                  color: #e2e8f0 !important;
-                  font-size: 16px !important;
-                  font-weight: 600 !important;
-                  line-height: 1 !important;
-                  display: inline-flex !important;
-                  align-items: center !important;
-                  justify-content: center !important;
-                  cursor: pointer !important;
-                  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
-                  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
-                }
-                .${BTN_CLASS}:hover,
-                .${BTN_CLASS}:active {
-                  background: rgba(16, 185, 129, 0.24) !important;
-                  border-color: #10b981 !important;
-                  color: #ffffff !important;
-                }
-                @media (max-width: 640px) {
-                  [data-testid="stPopoverBody"] {
-                    max-width: calc(100vw - 24px) !important;
-                    max-height: 78vh !important;
-                    overflow-y: auto !important;
-                    -webkit-overflow-scrolling: touch !important;
-                  }
-                }
-              `;
-              doc.head.appendChild(style);
-            }
-
-            function closePopover(popoverBody) {
-              // 1. Standard Escape dismiss
-              const esc = new KeyboardEvent("keydown", {
-                key: "Escape",
-                code: "Escape",
-                keyCode: 27,
-                which: 27,
-                bubbles: true,
-                cancelable: true
-              });
-              doc.dispatchEvent(esc);
-              if (popoverBody) popoverBody.dispatchEvent(esc);
-              if (doc.activeElement) doc.activeElement.dispatchEvent(esc);
-
-              // 2. Fallback: toggle expanded popover trigger or tap outside
-              setTimeout(() => {
-                if (popoverBody && popoverBody.isConnected) {
-                  const openTriggers = doc.querySelectorAll(
-                    'button[data-testid="stPopoverButton"][aria-expanded="true"], [data-testid="stPopover"] button[aria-expanded="true"]'
-                  );
-                  if (openTriggers.length > 0) {
-                    openTriggers.forEach((t) => t.click());
-                  } else {
-                    const outside = doc.elementFromPoint(4, 4);
-                    if (outside && !popoverBody.contains(outside)) {
-                      ["mousedown", "mouseup", "click"].forEach((evType) => {
-                        outside.dispatchEvent(
-                          new MouseEvent(evType, {
-                            bubbles: true,
-                            cancelable: true,
-                            clientX: 4,
-                            clientY: 4
-                          })
-                        );
-                      });
-                    }
-                  }
-                }
-              }, 60);
-            }
-
-            function attachButtons() {
-              const bodies = doc.querySelectorAll('[data-testid="stPopoverBody"]');
-              bodies.forEach((body) => {
-                if (body.querySelector("." + ROW_CLASS)) return;
-
-                const row = doc.createElement("div");
-                row.className = ROW_CLASS;
-
-                const btn = doc.createElement("button");
-                btn.type = "button";
-                btn.className = BTN_CLASS;
-                btn.setAttribute("aria-label", "Close");
-                btn.title = "වසන්න / Close";
-                btn.textContent = "×";
-                btn.addEventListener("click", (e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  closePopover(body);
-                });
-
-                row.appendChild(btn);
-                body.insertBefore(row, body.firstChild);
-              });
-            }
-
-            attachButtons();
-
-            if (!window.parent.__spPopoverObserver) {
-              const observer = new MutationObserver(() => attachButtons());
-              observer.observe(doc.body, { childList: true, subtree: true });
-              window.parent.__spPopoverObserver = observer;
-            }
-          } catch (err) {
-            // Silently ignore if iframe sandboxing restricts parent DOM access
-          }
-        })();
-        </script>
-        """,
-        height=0,
-        width=0,
-    )
-
-
-# Call this once at the very bottom of app.py
-inject_popover_close_buttons()
