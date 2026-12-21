@@ -881,7 +881,7 @@ with top_actions:
                     key="popover_clear_btn",
                 )
 
-          tmpl_btn_lbl = (
+            tmpl_btn_lbl = (
                 "⬇ Download Excel Template (.xlsx)"
                 if lang_choice == "English"
                 else "⬇ Excel ආකෘතිය බාගන්න (.xlsx)"
