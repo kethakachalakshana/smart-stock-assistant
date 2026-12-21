@@ -50,7 +50,7 @@ smart-stock-assistant/
 
 1. **Clone the repository**
    ```bash
-   git clone [https://github.com/kethakachalakshana/smart-stock-assistant.git](https://github.com/kethakachalakshana/smart-stock-assistant.git)
+   git clone https://github.com/kethakachalakshana/smart-stock-assistant.git
    cd smart-stock-assistant
    ```
 
