@@ -881,13 +881,30 @@ with top_actions:
                     key="popover_clear_btn",
                 )
 
+          tmpl_btn_lbl = (
+                "⬇ Download Excel Template (.xlsx)"
+                if lang_choice == "English"
+                else "⬇ Excel ආකෘතිය බාගන්න (.xlsx)"
+            )
+            tmpl_help = (
+                "Includes ready-made Date, Product, Quantity, Stock, Price, and Supplier headers."
+                if lang_choice == "English"
+                else "Date, Product, Quantity, Stock, Price, සහ Supplier යන තීරු සකසා ඇති හිස් Excel file එකක් ලැබේ."
+            )
+            tmpl_caption = (
+                "💡 Don't have a sales sheet yet? Download this template to see the required columns or enter your shop's sales data and upload it above."
+                if lang_choice == "English"
+                else "💡 ඔබ ළඟ විකුණුම් Excel file එකක් නැත්නම්, නිවැරදි තීරු (Columns) බලාගෙන දත්ත ඇතුළත් කර upload කිරීමට මෙය බාගන්න."
+            )
             st.download_button(
-                label=t["download_template"],
+                label=tmpl_btn_lbl,
                 data=create_blank_template(),
                 file_name="shop_sales_template.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
+                help=tmpl_help,
             )
+            st.caption(tmpl_caption)
             st.divider()
             top_n_choice = st.selectbox(t["top_n_label"], [15, 20, 30, 50, 100, "All"], index=1)
             if top_n_choice == "All":
