@@ -920,14 +920,104 @@ with top_actions:
             )
             st.caption(tmpl_caption)
             st.divider()
-            top_n_choice = st.selectbox(t["top_n_label"], [15, 20, 30, 50, 100, "All"], index=1)
+            is_en = lang_choice == "English"
+
+            with st.expander(
+                "📖 Settings Guide (What do these do?)"
+                if is_en
+                else "📖 සැකසුම් විස්තරය (මේවායින් වෙන්නේ මොකක්ද?)",
+                expanded=False,
+            ):
+                if is_en:
+                    st.markdown(
+                        """
+- **Products to Analyze:** Number of top-selling items to forecast (fewer items = faster loading).
+- **Forecast Horizon (Days):** How many upcoming days to plan orders for (30, 60, or 90 days).
+- **Safety Stock (%):** Extra buffer added on top of predicted demand to prevent sudden stockouts.
+- **Lead Time (Days):** Days your supplier takes to deliver after placing an order.
+- **Pack / Case Size:** Rounds order quantities up to whole boxes/dozens (keep `1` for single units).
+- **Profit Margin (%):** Converts selling prices in your sheet to wholesale cost for accurate order budgets (`0` uses file prices directly).
+- **Perishable Cap (Days):** Limits short shelf-life items (milk, bread, yoghurt, eggs) to a few days of stock to stop spoilage.
+- **Remove Duplicates:** Deletes accidental duplicate bill rows from POS/Excel exports.
+- **Adjust Stockout Days:** Fixes zero-sale days caused by running out of stock so demand isn't underestimated.
+- **Show Accuracy (WAPE):** Tests forecast error % on past data (takes a few extra seconds).
+- **Column Mapping (Auto):** Auto-detects your spreadsheet columns; open only if a column looks wrong.
+                        """
+                    )
+                else:
+                    st.markdown(
+                        """
+- **විශ්ලේෂණය කරන භාණ්ඩ ගණන:** වැඩිපුරම විකිණෙන භාණ්ඩ කීයක් විශ්ලේෂණය කරන්නද (අඩු ගාණක් තේරුවොත් වේගවත්).
+- **අනාවැකි කාලසීමාව (දින):** ඉදිරි දින කීයකට (30, 60, 90) තොග සැලසුම් කරන්නද.
+- **ආරක්ෂිත තොගය (%):** හදිසියේ ඉල්ලුම වැඩි වුණොත් බඩු ඉවර නොවී තියාගන්න අමතර තොග ප්‍රතිශතය.
+- **බඩු ලැබීමට ගතවන දින (Lead Time):** Supplier ට ඇණවුම දාලා බඩු කඩේට එන්න යන දවස් ගණන.
+- **ඇණවුම් පැකට් / පෙට්ටි ප්‍රමාණය:** දුසිම්/පෙට්ටි ගණනින් ගන්න බඩු වටයා ගන්න (තනිව ගන්නවා නම් `1` තියන්න).
+- **ලාභ ආන්තිකය (%):** File එකේ තියෙන්නේ විකුණන මිල නම්, ලාභය අඩු කරලා ඇත්ත තොග වියදම හදාගන්න (`0` නම් file මිලම ගන්නවා).
+- **නරක් වන භාණ්ඩ සීමාව (දින):** කිරි, පාන්, යෝගට්, බිත්තර වගේ බඩු නරක් නොවෙන්න උපරිම දවස් ගණනකට සීමා කරනවා.
+- **අනුපිටපත් (Duplicates) ඉවත් කරන්න:** වැරදිලා දෙපාරක් වැටුණු බිල් පේළි ඉබේම අයින් කරනවා.
+- **තොග අවසන් වූ දින නිවැරදි කරන්න:** බඩු ඉවර වෙලා විකුණුම් `0` වුණු දවස් නිසා අනාවැකිය අඩු වෙන එක හදනවා.
+- **නිරවද්‍යතාවය (WAPE):** පරණ දත්ත වලින් අනාවැකි දෝෂ ප්‍රතිශතය (`Err %`) බලන්න (තත්පර කිහිපයක් වැඩිපුර ගන්නවා).
+- **තීරු ගැලපීම (ස්වයංක්‍රීයයි):** File එකේ තීරු ඉබේම හඳුනාගන්නවා — වැරදි නම් විතරක් අතින් වෙනස් කරන්න.
+                        """
+                    )
+
+            top_n_choice = st.selectbox(
+                t["top_n_label"],
+                [15, 20, 30, 50, 100, "All"],
+                index=1,
+                help=(
+                    "How many top-selling products to forecast. Fewer items load faster."
+                    if is_en
+                    else "වැඩිපුරම විකිණෙන භාණ්ඩ කීයක් විශ්ලේෂණය කරන්නද (අඩු ගාණක් වේගවත්)."
+                ),
+            )
             if top_n_choice == "All":
                 st.caption(f"⚠️ {t['top_n_all_warn']}")
             top_n_products = None if isinstance(top_n_choice, str) else int(top_n_choice)
-            forecast_days = st.select_slider(t["forecast_days"], options=[30, 60, 90], value=30)
-            safety_stock_pct = st.slider(t["safety_stock"], min_value=0, max_value=40, value=15, step=5)
-            lead_time_days = st.slider(t["lead_time"], min_value=0, max_value=14, value=3, step=1)
-            pack_size = st.selectbox(t["pack_size"], [1, 5, 10, 12, 24], index=0)
+            forecast_days = st.select_slider(
+                t["forecast_days"],
+                options=[30, 60, 90],
+                value=30,
+                help=(
+                    "Number of upcoming days to forecast demand and plan reorders."
+                    if is_en
+                    else "ඉදිරි දින කීයකට විකුණුම් අනාවැකි සහ ඇණවුම් සැලසුම් කරන්නද."
+                ),
+            )
+            safety_stock_pct = st.slider(
+                t["safety_stock"],
+                min_value=0,
+                max_value=40,
+                value=15,
+                step=5,
+                help=(
+                    "Extra buffer % added above predicted sales to prevent unexpected stockouts."
+                    if is_en
+                    else "හදිසියේ ඉල්ලුම වැඩි වුණොත් බඩු ඉවර නොවී තියාගන්න අමතර තොග ප්‍රතිශතය."
+                ),
+            )
+            lead_time_days = st.slider(
+                t["lead_time"],
+                min_value=0,
+                max_value=14,
+                value=3,
+                step=1,
+                help=(
+                    "Days taken by your supplier to deliver stock after placing an order."
+                    if is_en
+                    else "Supplier ට ඇණවුම දාලා බඩු කඩේට ලැබෙන්න ගතවෙන දවස් ගණන."
+                ),
+            )
+            pack_size = st.selectbox(
+                t["pack_size"],
+                [1, 5, 10, 12, 24],
+                index=0,
+                help=(
+                    "Rounds order quantities up to whole packs/boxes. Keep 1 for individual units."
+                    if is_en
+                    else "පෙට්ටි/දුසිම් ගණනින් ඇණවුම් කරනවා නම් ප්‍රමාණය තෝරන්න (තනිව ගන්නවා නම් 1)."
+                ),
+            )
             profit_margin_pct = st.slider(
                 t["profit_margin"], min_value=0, max_value=50, value=0, step=5, help=t["profit_margin_help"]
             )
@@ -936,15 +1026,23 @@ with top_actions:
                 options=[0, 3, 5, 7, 10, 14],
                 index=3,
                 format_func=lambda x: (
-                    ("Off" if lang_choice == "English" else "අක්‍රීයයි")
+                    ("Off" if is_en else "අක්‍රීයයි")
                     if x == 0
-                    else (f"{x} days" if lang_choice == "English" else f"දින {x}")
+                    else (f"{x} days" if is_en else f"දින {x}")
                 ),
                 help=t["perishable_cap_help"],
             )
             remove_duplicates = st.toggle(t["remove_dups"], value=True, help=t["remove_dups_help"])
             adjust_stockouts = st.toggle(t["adjust_stockouts"], value=True, help=t["adjust_stockouts_help"])
-            evaluate_accuracy = st.toggle(t["eval_acc"], value=False)
+            evaluate_accuracy = st.toggle(
+                t["eval_acc"],
+                value=False,
+                help=(
+                    "Backtests forecast accuracy (WAPE Error %) on past data. Takes a few extra seconds."
+                    if is_en
+                    else "පරණ දත්ත වලින් අනාවැකි දෝෂ ප්‍රතිශතය (Err %) පරීක්ෂා කරයි (තත්පර කිහිපයක් වැඩිපුර යයි)."
+                ),
+            )
 
             col_map_placeholder = st.container()
 
