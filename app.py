@@ -44,7 +44,7 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 def _inject_client_enhancements() -> None:
-    """Configure mobile zoom viewport and install a persistent close button ('×') on every st.popover."""
+    """Configure mobile zoom viewport, persistent popover close ('×'), and clean popover sliders."""
     components.html(
         r"""
         <script>
@@ -62,7 +62,7 @@ def _inject_client_enhancements() -> None:
               );
             }
 
-            const VERSION = "v3";
+            const VERSION = "v4";
             if (win.__spPopoverVersion === VERSION && win.__spPopoverInParentRealm === true) {
               if (typeof win.__spAttachPopoverCloseButtons === "function") {
                 win.__spAttachPopoverCloseButtons();
@@ -71,7 +71,7 @@ def _inject_client_enhancements() -> None:
             }
 
             function installInParent(w, d, inParentRealm) {
-              const VER = "v3";
+              const VER = "v4";
               const STYLE_ID = "stockpulse-popover-close-style";
               const ROW_CLASS = "sp-popover-close-row";
               const BTN_CLASS = "sp-popover-close-btn";
@@ -138,6 +138,30 @@ def _inject_client_enhancements() -> None:
                   background: rgba(16, 185, 129, 0.24) !important;
                   border-color: #10b981 !important;
                   color: #ffffff !important;
+                }
+                /* Hide misaligned/focus-stuck min-max tick bar under popover sliders */
+                [data-testid="stPopoverBody"] [data-testid="stSliderTickBar"],
+                [data-testid="stPopoverBody"] [data-testid="stSliderTickBarMin"],
+                [data-testid="stPopoverBody"] [data-testid="stSliderTickBarMax"],
+                [data-testid="stPopoverBody"] [data-testid="stTickBar"],
+                [data-testid="stPopoverBody"] [data-testid="stTickBarMin"],
+                [data-testid="stPopoverBody"] [data-testid="stTickBarMax"] {
+                  display: none !important;
+                  visibility: hidden !important;
+                  height: 0 !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  overflow: hidden !important;
+                }
+                [data-testid="stPopoverBody"] [data-testid="stSlider"] {
+                  padding-bottom: 6px !important;
+                }
+                /* Keep any slider tick bar outside popovers properly aligned edge-to-edge */
+                [data-testid="stSliderTickBar"],
+                [data-testid="stTickBar"] {
+                  width: 100% !important;
+                  display: flex !important;
+                  justify-content: space-between !important;
                 }
                 @media (max-width: 640px) {
                   [data-testid="stPopoverBody"] {
