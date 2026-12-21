@@ -1420,3 +1420,162 @@ else:
             st.session_state.chat_messages.append({"role": "assistant", "content": reply})
             st.session_state.chat_turns_used += 1
             st.rerun()
+
+            import streamlit.components.v1 as components
+
+
+def inject_popover_close_buttons() -> None:
+    """Add a compact sticky '×' close button and mobile scroll bounds to every st.popover."""
+    components.html(
+        """
+        <script>
+        (function () {
+          try {
+            const doc = window.parent.document;
+            const STYLE_ID = "stockpulse-popover-close-style";
+            const ROW_CLASS = "sp-popover-close-row";
+            const BTN_CLASS = "sp-popover-close-btn";
+
+            if (!doc.getElementById(STYLE_ID)) {
+              const style = doc.createElement("style");
+              style.id = STYLE_ID;
+              style.textContent = `
+                .${ROW_CLASS} {
+                  position: sticky !important;
+                  top: 0 !important;
+                  z-index: 9999 !important;
+                  display: flex !important;
+                  justify-content: flex-end !important;
+                  align-items: center !important;
+                  width: 100% !important;
+                  margin: -4px 0 4px 0 !important;
+                  padding: 0 !important;
+                  background: transparent !important;
+                  pointer-events: none !important;
+                }
+                .${BTN_CLASS} {
+                  pointer-events: auto !important;
+                  width: 28px !important;
+                  height: 28px !important;
+                  min-width: 28px !important;
+                  padding: 0 !important;
+                  border-radius: 999px !important;
+                  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+                  background: rgba(15, 23, 28, 0.90) !important;
+                  backdrop-filter: blur(6px) !important;
+                  -webkit-backdrop-filter: blur(6px) !important;
+                  color: #e2e8f0 !important;
+                  font-size: 16px !important;
+                  font-weight: 600 !important;
+                  line-height: 1 !important;
+                  display: inline-flex !important;
+                  align-items: center !important;
+                  justify-content: center !important;
+                  cursor: pointer !important;
+                  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35) !important;
+                  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
+                }
+                .${BTN_CLASS}:hover,
+                .${BTN_CLASS}:active {
+                  background: rgba(16, 185, 129, 0.24) !important;
+                  border-color: #10b981 !important;
+                  color: #ffffff !important;
+                }
+                @media (max-width: 640px) {
+                  [data-testid="stPopoverBody"] {
+                    max-width: calc(100vw - 24px) !important;
+                    max-height: 78vh !important;
+                    overflow-y: auto !important;
+                    -webkit-overflow-scrolling: touch !important;
+                  }
+                }
+              `;
+              doc.head.appendChild(style);
+            }
+
+            function closePopover(popoverBody) {
+              // 1. Standard Escape dismiss
+              const esc = new KeyboardEvent("keydown", {
+                key: "Escape",
+                code: "Escape",
+                keyCode: 27,
+                which: 27,
+                bubbles: true,
+                cancelable: true
+              });
+              doc.dispatchEvent(esc);
+              if (popoverBody) popoverBody.dispatchEvent(esc);
+              if (doc.activeElement) doc.activeElement.dispatchEvent(esc);
+
+              // 2. Fallback: toggle expanded popover trigger or tap outside
+              setTimeout(() => {
+                if (popoverBody && popoverBody.isConnected) {
+                  const openTriggers = doc.querySelectorAll(
+                    'button[data-testid="stPopoverButton"][aria-expanded="true"], [data-testid="stPopover"] button[aria-expanded="true"]'
+                  );
+                  if (openTriggers.length > 0) {
+                    openTriggers.forEach((t) => t.click());
+                  } else {
+                    const outside = doc.elementFromPoint(4, 4);
+                    if (outside && !popoverBody.contains(outside)) {
+                      ["mousedown", "mouseup", "click"].forEach((evType) => {
+                        outside.dispatchEvent(
+                          new MouseEvent(evType, {
+                            bubbles: true,
+                            cancelable: true,
+                            clientX: 4,
+                            clientY: 4
+                          })
+                        );
+                      });
+                    }
+                  }
+                }
+              }, 60);
+            }
+
+            function attachButtons() {
+              const bodies = doc.querySelectorAll('[data-testid="stPopoverBody"]');
+              bodies.forEach((body) => {
+                if (body.querySelector("." + ROW_CLASS)) return;
+
+                const row = doc.createElement("div");
+                row.className = ROW_CLASS;
+
+                const btn = doc.createElement("button");
+                btn.type = "button";
+                btn.className = BTN_CLASS;
+                btn.setAttribute("aria-label", "Close");
+                btn.title = "වසන්න / Close";
+                btn.textContent = "×";
+                btn.addEventListener("click", (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closePopover(body);
+                });
+
+                row.appendChild(btn);
+                body.insertBefore(row, body.firstChild);
+              });
+            }
+
+            attachButtons();
+
+            if (!window.parent.__spPopoverObserver) {
+              const observer = new MutationObserver(() => attachButtons());
+              observer.observe(doc.body, { childList: true, subtree: true });
+              window.parent.__spPopoverObserver = observer;
+            }
+          } catch (err) {
+            // Silently ignore if iframe sandboxing restricts parent DOM access
+          }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+# Call this once at the very bottom of app.py
+inject_popover_close_buttons()
