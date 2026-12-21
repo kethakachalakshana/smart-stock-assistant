@@ -813,13 +813,27 @@ def _reset_all_data():
     st.session_state.pending_prompt = None
 
 
+def _toggle_language():
+    st.session_state.lang = "සිංහල" if st.session_state.lang == "English" else "English"
+
+
 top_brand, top_spacer, top_actions = st.columns([2.2, 0.8, 1.6], vertical_alignment="center")
 
 with top_actions:
     act_c1, act_c2 = st.columns([1.35, 0.75], vertical_alignment="center")
-    with act_c2:
-        lang_choice = st.selectbox("lang", ["English", "සිංහල"], label_visibility="collapsed", key="lang")
+    lang_choice = st.session_state.lang
     t = TEXT[lang_choice]
+
+    with act_c2:
+        switch_lbl = "🌐 සිංහල" if lang_choice == "English" else "🌐 English"
+        switch_help = "සිංහල භාෂාවට මාරු වන්න" if lang_choice == "English" else "Switch to English"
+        st.button(
+            switch_lbl,
+            key="lang_toggle_btn",
+            use_container_width=True,
+            help=switch_help,
+            on_click=_toggle_language,
+        )
 
     with act_c1:
         with st.popover(t["settings_btn"], use_container_width=True):
